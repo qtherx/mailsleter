@@ -20,7 +20,11 @@ jobs:
         run: |
           git clone --depth 1 "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@git.voidp.uz/${{ github.repository }}.git" .
 
-      - name: Install Tools
+      - name: Install System Dependencies
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends clang mold
+
+      - name: Install Rust Tools
         run: rustup component add rustfmt clippy
 
       - name: Check Formatting
