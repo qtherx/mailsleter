@@ -14,7 +14,7 @@ jobs:
     name: Lint & Test
     runs-on: docker
     container:
-      image: rust:slim-bookworm
+      image: rust:bookworm
     steps:
       - name: Checkout code
         run: |
