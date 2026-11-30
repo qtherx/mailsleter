@@ -10,60 +10,23 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: Format & Lint
+  check-and-test:
+    name: Lint & Test
     runs-on: docker
     container:
-      image: rust:latest
+      image: rust:slim-bookworm
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Cache Cargo Dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-check-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-check-
+      - name: Install Tools
+        run: rustup component add rustfmt clippy
 
       - name: Check Formatting
-        run: |
-          rustup component add rustfmt
-          cargo fmt --check
+        run: cargo fmt --check
 
       - name: Clippy Lints
-        run: |
-          rustup component add clippy
-          cargo clippy -- -D warnings
-
-  test:
-    name: Build & Test
-    runs-on: docker
-    container:
-      image: rust:latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Cache Cargo Dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-
-
-      - name: Compile Tests
-        run: cargo test --no-run
+        run: cargo clippy -- -D warnings
 
       - name: Run Tests
         run: cargo test
