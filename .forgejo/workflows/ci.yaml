@@ -17,7 +17,8 @@ jobs:
       image: rust:slim-bookworm
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        run: |
+          git clone --depth 1 "http://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@forgejo:3000/${{ github.repository }}.git" .
 
       - name: Install Tools
         run: rustup component add rustfmt clippy
