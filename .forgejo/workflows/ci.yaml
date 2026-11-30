@@ -18,7 +18,7 @@ jobs:
     steps:
       - name: Checkout code
         run: |
-          git clone --depth 1 "http://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@forgejo:3000/${{ github.repository }}.git" .
+          git clone --depth 1 "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@git.voidp.uz/${{ github.repository }}.git" .
 
       - name: Install Tools
         run: rustup component add rustfmt clippy
