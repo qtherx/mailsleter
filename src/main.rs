@@ -1,13 +1,11 @@
-use axum::{Router, http::StatusCode, response::IntoResponse, routing::get};
+use std::net::TcpListener;
 
-async fn health() -> impl IntoResponse {
-    StatusCode::OK
-}
+use mailsleter::run;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Router::new().route("/health", get(health));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    axum::serve(listener, app).await?;
+    let listener = TcpListener::bind("127.0.0.1:8080")?;
+    println!("Server running on http://127.0.0.1:8080");
+    run(listener)?.await?;
     Ok(())
 }

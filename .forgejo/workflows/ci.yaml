@@ -10,8 +10,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-and-test:
-    name: Lint & Test
+  test:
+    name: Test
     runs-on: docker
     container:
       image: git.voidp.uz/rust-ci:latest
@@ -19,12 +19,6 @@ jobs:
       - name: Checkout code
         run: |
           git clone --depth 1 "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@git.voidp.uz/${{ github.repository }}.git" .
-
-      - name: Check Formatting
-        run: cargo fmt --check
-
-      - name: Clippy Lints
-        run: cargo clippy -- -D warnings
 
       - name: Run Tests
         run: cargo test

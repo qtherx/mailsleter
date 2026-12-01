@@ -30,7 +30,9 @@
             # Development tooling
             cargo-watch
             cargo-expand
+            cargo-audit
             sqlx-cli
+            pre-commit
 
             pkg-config
             openssl
