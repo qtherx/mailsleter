@@ -263,7 +263,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ---
 
-## 4. Key Takeaways for Deployment
+## 4. `Cargo.toml` & Module Structure Changes
+
+Add `config` and `serde-aux` to [Cargo.toml](file:///home/samandar/Projects/p/mailsleter/Cargo.toml), and export `pub mod configuration;` in `src/lib.rs`:
+
+```toml
+[dependencies]
+config = "0.14"
+serde-aux = "4"
+```
+
+---
+
+## 5. Key Takeaways for Deployment
 
 1. **Host Binding:** Never hardcode `127.0.0.1` in containers; external reverse proxies (like Traefik, Nginx, or Docker port forwarding) cannot route traffic to container loopback. Use `0.0.0.0`.
 2. **Fast CI & Docker Builds:** `cargo-chef` guarantees that editing your endpoints won't cause Docker to rebuild `tokio`, `axum`, or `sqlx` from scratch.

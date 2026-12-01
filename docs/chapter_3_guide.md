@@ -120,9 +120,36 @@ async fn health_check_works() {
 
 ---
 
-### Phase 3: Project Refactoring (`src/lib.rs` and `src/main.rs`)
+### Phase 3: Project Refactoring (`src/lib.rs`, `src/main.rs`, and `Cargo.toml`)
 
-Because integration tests in `tests/*.rs` run as outside consumers, we export the app builder from `src/lib.rs`.
+Because integration tests in `tests/*.rs` are compiled as **separate external crates**, they **cannot** import code from a binary-only crate (`src/main.rs`). If `src/lib.rs` does not exist, `cargo test` will fail with an error saying `mailsleter` is not a dependency.
+
+**Fix:** Do **not** add `mailsleter` to `[dependencies]`. Instead, create `src/lib.rs` so Cargo exposes a library target alongside your binary target:
+
+```toml
+# Cargo.toml (optional to write explicitly — Cargo infers these if src/lib.rs & src/main.rs exist)
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+path = "src/main.rs"
+name = "mailsleter"
+```
+
+And add the dependencies needed across Chapter 3:
+
+```toml
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] } # Needed in Phase 4
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate"] } # Phase 5
+uuid = { version = "1", features = ["v4"] } # Phase 5
+chrono = { version = "0.4" } # Phase 5
+
+[dev-dependencies]
+reqwest = "0.12" # Needed in Phase 2 for integration tests
+```
 
 #### `src/lib.rs`:
 ```rust
