@@ -20,5 +20,16 @@ pub fn run(
     let tokio_listener = tokio::net::TcpListener::from_std(listener)?;
     let router = app();
 
-    Ok(async move { axum::serve(tokio_listener, router).await })
+    Ok(async move {
+        let config =
+            crate::configuration::get_configuration().expect("Failed to read configuration");
+        let pool = sqlx::PgPool::connect(&config.db.url)
+            .await
+            .expect("Failed to connect to postgres");
+        sqlx::migrate!()
+            .run(&pool)
+            .await
+            .expect("Failed to migrate the database");
+        axum::serve(tokio_listener, router).await
+    })
 }
