@@ -7,6 +7,18 @@ edition = "2024"
 axum = "0.8.9"
 tokio = { version = "1.54.1", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
+sqlx = { version = "0.9", features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "macros",
+    "migrate",
+] }
+uuid = { version = "1", features = ["v7"] }
+chrono = { version = "0.4" }
+config = "0.15.27"
+
 
 [dev-dependencies]
 reqwest = "0.13.5"

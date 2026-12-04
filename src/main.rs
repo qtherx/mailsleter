@@ -1,11 +1,18 @@
 use std::net::TcpListener;
 
-use mailsleter::run;
+use mailsleter::configuration::get_configuration;
+use mailsleter::startup::run;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind("127.0.0.1:8080")?;
-    println!("Server running on http://127.0.0.1:8080");
+    let config = get_configuration().expect("Failed to read configuration file");
+    let address = format!("{}:{}", config.app.host, config.app.port);
+
+    let listener = TcpListener::bind(address)?;
+    println!(
+        "Server running on http://{}:{}",
+        config.app.host, config.app.port
+    );
     run(listener)?.await?;
     Ok(())
 }
