@@ -6,6 +6,9 @@ use mailsleter::startup::run;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = get_configuration().expect("Failed to read configuration file");
+    let pool = sqlx::PgPool::connect(&config.db.url)
+        .await
+        .expect("Failed to connect to postgres");
     let address = format!("{}:{}", config.app.host, config.app.port);
 
     let listener = TcpListener::bind(address)?;
@@ -13,6 +16,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Server running on http://{}:{}",
         config.app.host, config.app.port
     );
-    run(listener)?.await?;
+    run(listener, pool)?.await?;
     Ok(())
 }
