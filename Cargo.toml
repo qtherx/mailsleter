@@ -19,6 +19,16 @@ sqlx = { version = "0.9", features = [
 uuid = { version = "1", features = ["v7"] }
 chrono = { version = "0.4" }
 config = "0.15.27"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["trace", "request-id", "util"] }
+tracing = { version = "0.1.44", features = ["log"] }
+tracing-subscriber = { version = "0.3.23", features = [
+    "registry",
+    "env-filter",
+] }
+tracing-log = "0.2.0"
+tracing-bunyan-formatter = "0.3.12"
+secrecy = { version = "0.10", features = ["serde"] }
 
 
 [dev-dependencies]

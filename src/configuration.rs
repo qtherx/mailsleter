@@ -1,3 +1,4 @@
+use secrecy::ExposeSecret;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -14,7 +15,24 @@ pub struct AppSettings {
 
 #[derive(Deserialize)]
 pub struct DBSettings {
-    pub url: String,
+    pub username: String,
+    pub password: secrecy::SecretString,
+    pub port: u16,
+    pub host: String,
+    pub db_name: String,
+}
+
+impl DBSettings {
+    pub fn connection_string(&self) -> secrecy::SecretString {
+        secrecy::SecretString::from(format!(
+            "postgres://{}:{}@{}:{}/{}",
+            self.username,
+            self.password.expose_secret(),
+            self.host,
+            self.port,
+            self.db_name
+        ))
+    }
 }
 
 pub fn get_configuration() -> Result<Settings, config::ConfigError> {
