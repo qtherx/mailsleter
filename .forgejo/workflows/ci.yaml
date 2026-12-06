@@ -10,8 +10,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Test
+  build:
+    name: Build & Test
     runs-on: docker
     container:
       image: git.voidp.uz/rust-ci:latest
@@ -29,8 +29,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
-    env:
-      DATABASE_URL: postgres://postgres:password@postgres:5432/mailsleter
     steps:
       - name: Checkout code
         run: |
@@ -41,5 +39,11 @@ jobs:
           cp config.example.toml config.toml
           sed -i 's/localhost:5432/postgres:5432/' config.toml
 
-      - name: Run Tests
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Build release binary
+        run: cargo build --release mailsleter
+
+      - name: Run tests
         run: cargo test
