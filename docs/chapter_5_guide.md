@@ -28,7 +28,7 @@ Because Docker build runners do not have network access to our production databa
    ```bash
    cargo sqlx prepare --bin mailsleter
    ```
-   *(This creates or updates `sqlx-data.json` in your project root. Commit this file to Git.)*
+   _(This creates or updates `sqlx-data.json` in your project root. Commit this file to Git.)_
 3. In CI and Docker builds, we set the environment variable to use the offline metadata:
    ```dockerfile
    ENV SQLX_OFFLINE=true
@@ -117,7 +117,7 @@ WORKDIR /app
 COPY --from=builder /app/target/release/mailsleter mailsleter
 COPY configuration configuration
 
-# Axum will read APP_ENVIRONMENT to load configuration/production.yaml
+# Axum will read APP_ENVIRONMENT to load configuration from config.toml + .env
 ENV APP_ENVIRONMENT=production
 
 ENTRYPOINT ["./mailsleter"]
@@ -131,92 +131,108 @@ ENTRYPOINT ["./mailsleter"]
 
 ## 5.6 Hierarchical Configuration
 
-### Step 4: Configuration files for local vs production
+### Step 4: `config.toml` + `.env` — Modern Rust Configuration
 
-We configure the server to adapt cleanly across environments (`local` vs `production`):
+We configure the server to adapt cleanly across environments using `config.toml` and environment variables (`.env` file). This is the pattern used in our project:
 
 ```
-configuration/
-├── base.yaml          # Common default settings (e.g. app port: 8000)
-├── local.yaml         # Local dev database host: 127.0.0.1
-└── production.yaml    # Production settings: requires_ssl: true
+configuration/           # (optional directory for extra config files)
+├── config.example.toml  # Example configuration (committed to Git)
+└── .env                 # Environment variables (gitignored, overridden at runtime)
 ```
 
-#### `src/configuration.rs` — step by step
+**`config.toml`** provides typed, hierarchical configuration:
 
-First, let's see how we read configuration from files and environment variables:
+```toml
+# config.toml
+[app]
+host = "127.0.0.1"
+port = 8080
+
+[db]
+url = "postgres://postgres:voidpostgres@localhost:5432/mailsleter"
+```
+
+**`.env`** (gitignored, **local development only**) is used by `sqlx` (`sqlx-cli` and compile-time `sqlx::query!` macros) and optionally for local `APP_*` overrides:
+
+```env
+# .env (gitignored — never bake into Docker images!)
+DATABASE_URL="postgres://postgres:password@localhost:5432/mailsleter"
+```
+
+### How Modern Rust Projects Manage Config Across Environments
+
+A common point of confusion is having both `config.toml` and `.env`. The clean rule of thumb is **separate compile-time/tooling needs from runtime app config**:
+
+| Environment | `config.toml` | `.env` / Env Vars | `sqlx` |
+| :--- | :--- | :--- | :--- |
+| **Local Dev** | Provides typed defaults (`127.0.0.1:8080`, local DB) | `.env` provides `DATABASE_URL` for `sqlx` CLI & macros | Connects to local Postgres |
+| **CI (GitHub / Forgejo)** | Present in repo (or `config.example.toml`) | Not needed for build | `SQLX_OFFLINE=true` uses `.sqlx/` cache |
+| **Docker / Compose (Prod)** | Copied into image for non-secret defaults | **Never `COPY .env`**. Inject `APP_*` via `env_file:` or `environment:` | Compiled offline; migrations run at startup or in a job |
+
+**Best practices to avoid deployment & CI issues:**
+
+1. **Add `.env` to both `.gitignore` and `.dockerignore`** — prevents accidentally baking local secrets or `localhost` URLs into your production Docker image.
+2. **Use `config.toml` for structure & non-secret defaults, `APP_*` env vars for secrets & environment differences** — in `compose.yaml` (or your orchestrator):
+   ```yaml
+   services:
+     app:
+       image: mailsleter:latest
+       environment:
+         APP_APP__HOST: "0.0.0.0"
+         APP_DB__HOST: "postgres"
+       env_file:
+         - .env.prod # holds APP_DB__PASSWORD=... (never committed)
+   ```
+3. **Keep `DATABASE_URL` for `sqlx` only** — your Axum app reads `APP_DB__*` via `config` crate, while `sqlx-cli` (`sqlx migrate run`, `sqlx prepare`) reads `DATABASE_URL`. In CI, `SQLX_OFFLINE=true` removes the need for `DATABASE_URL` altogether.
+
+---
+
+## 5.7 `src/configuration.rs` — `config.toml` + `.env` Integration
+
+The project already has a `configuration.rs` that reads from `config.toml` + environment variables:
 
 ```rust
-use secrecy::{Secret, ExposeSecret};
-use serde_aux::field_attributes::deserialize_number_from_string;
+use secrecy::ExposeSecret;
+use serde::Deserialize;
 
-#[derive(serde::Deserialize, Clone)]
+#[derive(Deserialize)]
 pub struct Settings {
-    pub database: DatabaseSettings,
-    pub application: ApplicationSettings,
+    pub app: AppSettings,
+    pub db: DBSettings,
 }
 
-#[derive(serde::Deserialize, Clone)]
-pub struct ApplicationSettings {
-    #[serde(deserialize_with = "deserialize_number_from_string")]
+#[derive(Deserialize)]
+pub struct AppSettings {
+    pub host: String,
     pub port: u16,
-    pub host: String, // "127.0.0.1" for local, "0.0.0.0" for Docker/Prod
 }
 
-#[derive(serde::Deserialize, Clone)]
-pub struct DatabaseSettings {
+#[derive(Deserialize)]
+pub struct DBSettings {
     pub username: String,
-    pub password: Secret<String>,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
+    pub password: secrecy::SecretString,
     pub port: u16,
     pub host: String,
-    pub database_name: String,
-    pub require_ssl: bool,
+    pub db_name: String,
 }
 
-pub enum Environment {
-    Local,
-    Production,
-}
-
-impl Environment {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Environment::Local => "local",
-            Environment::Production => "production",
-        }
-    }
-}
-
-impl TryFrom<String> for Environment {
-    type Error = String;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        match s.to_lowercase().as_str() {
-            "local" => Ok(Self::Local),
-            "production" => Ok(Self::Production),
-            other => Err(format!("Unknown environment: {}. Use 'local' or 'production'.", other)),
-        }
+impl DBSettings {
+    pub fn connection_string(&self) -> secrecy::SecretString {
+        secrecy::SecretString::from(format!(
+            "postgres://{}:{}@{}:{}/{}",
+            self.username,
+            self.password.expose_secret(),
+            self.host,
+            self.port,
+            self.db_name
+        ))
     }
 }
 
 pub fn get_configuration() -> Result<Settings, config::ConfigError> {
-    let base_path = std::env::current_dir().expect("Failed to determine current directory");
-    let configuration_directory = base_path.join("configuration");
-
-    let environment: Environment = std::env::var("APP_ENVIRONMENT")
-        .unwrap_or_else(|_| "local".into())
-        .try_into()
-        .expect("Failed to parse APP_ENVIRONMENT");
-
-    let environment_filename = format!("{}.yaml", environment.as_str());
-
     let settings = config::Config::builder()
-        // 1. Base default values
-        .add_source(config::File::from(configuration_directory.join("base.yaml")))
-        // 2. Environment-specific override (e.g. production.yaml)
-        .add_source(config::File::from(configuration_directory.join(environment_filename)))
-        // 3. Environment variables (e.g. APP_DATABASE__PASSWORD will set database.password)
+        .add_source(config::File::with_name("config"))
         .add_source(
             config::Environment::with_prefix("APP")
                 .prefix_separator("_")
@@ -229,67 +245,26 @@ pub fn get_configuration() -> Result<Settings, config::ConfigError> {
 ```
 
 **How it works:**
-1. `base.yaml` provides defaults (e.g., port: 8000)
-2. `production.yaml` or `local.yaml` overrides environment-specific values
-3. Environment variables prefixed with `APP_` (with `__` as separator) override everything—this is how Traefik or your orchestration system injects secrets at runtime
 
----
+1. **`config::File::with_name("config")`** reads `config.toml` from the project root
+2. **`config::Environment::with_prefix("APP")`** reads environment variables prefixed with `APP_`, using `__` as separator
+   - e.g., `APP_DATABASE__URL` → sets `database.url`
+   - e.g., `APP_APP_HOST` → sets `application.host`
+3. The `.env` file is automatically picked up by `dotenvy` (if used) or by the Docker runtime
 
-## 5.7 Axum Server with Traefik-Ready Binding
-
-### Step 5: Binding to `0.0.0.0` for Traefik
-
-In production, Axum must bind to `0.0.0.0` so that Traefik can route external traffic to it:
-
-```rust
-use mailsleter::configuration::get_configuration;
-use mailsleter::startup::run;
-use mailsleter::telemetry::{get_subscriber, init_subscriber};
-use sqlx::postgres::PgPoolOptions;
-use std::net::TcpListener;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Initialize tracing
-    let subscriber = get_subscriber("mailsleter".into(), "info".into(), std::io::stdout);
-    init_subscriber(subscriber);
-
-    // 2. Load configuration
-    let configuration = get_configuration().expect("Failed to read configuration.");
-
-    // 3. Setup PostgreSQL connection pool
-    let connection_pool = PgPoolOptions::new()
-        .acquire_timeout(std::time::Duration::from_secs(2))
-        .connect_lazy_with(configuration.database.connect_options());
-
-    // 4. Bind address (e.g. 0.0.0.0:8000 in production, 127.0.0.1:8000 locally)
-    let address = format!(
-        "{}:{}",
-        configuration.application.host, configuration.application.port
-    );
-    let listener = TcpListener::bind(address)?;
-
-    // 5. Run Axum server
-    run(listener, connection_pool)?.await?;
-
-    Ok(())
-}
-```
-
-**Key point:** The `application.host` comes from your configuration—`127.0.0.1` for local development, `0.0.0.0` when behind Traefik on `z2p.voidp.uz`. This is controlled via the `APP_APPLICATION_HOST` environment variable or the `production.yaml` configuration file.
+**Result:** Local development uses `config.toml` defaults, production injects secrets via environment variables—no YAML files needed.
 
 ---
 
 ## 5.8 `Cargo.toml` & Module Structure
 
-### Step 6: Adding dependencies and exporting modules
+### Step 5: Adding dependencies and exporting modules
 
-Add `config` and `serde-aux` to `[dependencies]`, and export `pub mod configuration;` in `src/lib.rs`:
+Add `config` to `[dependencies]`, and export `pub mod configuration;` in `src/lib.rs`:
 
 ```toml
 [dependencies]
-config = "0.14"
-serde-aux = "4"
+config = "0.15"
 ```
 
 ```rust
@@ -310,6 +285,20 @@ pub mod telemetry;
 
 3. **Compile-time SQL in CI:** `sqlx prepare` + `SQLX_OFFLINE=true` enables instant verification in Docker/Forgejo CI without provisioning temporary databases.
 
-4. **Environment Isolation:** Secrets are kept out of Git and configuration files, injected via `APP_DATABASE__PASSWORD` at runtime by your container orchestrator (Traefik in our case on `z2p.voidp.uz`).
+4. **Environment Isolation:** `config.toml` provides typed defaults; secrets are injected at runtime via `.env` or environment variables by your container orchestrator (Traefik on `z2p.voidp.uz`). No YAML files needed.
 
-5. **Traefik Integration:** Since Traefik handles domain routing and SSL termination, your application only needs to worry about listening on `0.0.0.0` and reading its configuration from environment variables or configuration files.
+5. **Traefik Integration:** Since Traefik handles domain routing and SSL termination, your application only needs to worry about listening on `0.0.0.0` and reading its configuration from `config.toml` + environment variables.
+
+---
+
+## 5.10 Migration from YAML to `config.toml` (If You Have Existing YAML)
+
+If your project currently uses YAML configuration files and you want to migrate to the `config.toml` + `.env` approach:
+
+1. **Remove** `configuration/` directory with YAML files
+2. **Update** `config.toml` with your default values
+3. **Move** secrets to `.env` (gitignored) and inject at runtime
+4. **Update** `configuration.rs` to use `File::with_name("config")` + `Environment::with_prefix("APP")`
+5. **Update** all references from `configuration.database.url` to the struct fields from `config.toml`
+
+This migration gives you typed configuration with runtime secret injection—the modern Rust way.

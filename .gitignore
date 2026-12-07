@@ -23,6 +23,5 @@ target/
 
 /target
 
-config.toml
 # sqlx expects .env
 .env

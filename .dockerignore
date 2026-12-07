@@ -1,0 +1,10 @@
+.env
+.cargo/
+.forgejo/
+.git/
+target/
+tests/
+docs/
+flake.nix
+flake.lock
+.pre-commit-config.yaml

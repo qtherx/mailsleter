@@ -8,10 +8,16 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+  DATABASE_URL: postgres://postgres:password@postgres:5432/mailsleter
+  APP_DB__HOST: postgres
+  APP_DB__USERNAME: postgres
+  APP_DB__PASSWORD: password
+  APP_DB__DB_NAME: mailsleter
 
 jobs:
-  build:
-    name: Build & Test
+  test:
+    name: Test
     runs-on: docker
     container:
       image: git.voidp.uz/rust-ci:latest
@@ -35,15 +41,10 @@ jobs:
           git clone --depth 1 "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@git.voidp.uz/${{ github.repository }}.git" .
 
       - name: Prepare config
-        run: |
-          cp config.example.toml config.toml
-          sed -i 's/localhost:5432/postgres:5432/' config.toml
+        run: cp config.example.toml config.toml
 
       - name: Fetch dependencies
         run: cargo fetch --locked
 
-      - name: Build release binary
-        run: cargo build --release
-
       - name: Run tests
-        run: cargo test
+        run: cargo test --locked
