@@ -1,10 +1,6 @@
 use std::net::TcpListener;
 
-use axum::{
-    Router,
-    http::HeaderName,
-    routing::{get, post},
-};
+use axum::{Router, http::HeaderName};
 use sqlx::PgPool;
 use tower::ServiceBuilder;
 use tower_http::{
@@ -12,10 +8,25 @@ use tower_http::{
     trace::{DefaultOnResponse, TraceLayer},
 };
 use tracing::Level;
-
-use crate::routes::{health, subscribe};
+use utoipa::OpenApi;
+use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_scalar::{Scalar, Servable};
 
 static REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "Mailsleter API",
+        version = "0.1.0",
+        description = "Email newsletter service API"
+    ),
+    tags(
+        (name = "health", description = "Health check endpoints"),
+        (name = "subscriptions", description = "Newsletter subscription endpoints")
+    )
+)]
+struct ApiDoc;
 
 pub fn app(pool: PgPool) -> Router {
     let middleware_stack = ServiceBuilder::new()
@@ -43,11 +54,15 @@ pub fn app(pool: PgPool) -> Router {
         )
         .layer(PropagateRequestIdLayer::new(REQUEST_ID_HEADER.clone()));
 
-    Router::new()
-        .route("/health", get(health))
-        .route("/subscriptions", post(subscribe))
-        .layer(middleware_stack)
+    let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(crate::routes::health))
+        .routes(routes!(crate::routes::subscribe))
         .with_state(pool)
+        .split_for_parts();
+
+    router
+        .merge(Scalar::with_url("/docs", api))
+        .layer(middleware_stack)
 }
 
 pub fn run(

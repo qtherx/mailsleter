@@ -29,6 +29,9 @@ tracing-subscriber = { version = "0.3.23", features = [
 tracing-log = "0.2.0"
 tracing-bunyan-formatter = "0.3.12"
 secrecy = { version = "0.10", features = ["serde"] }
+utoipa = { version = "5", features = ["axum_extras"] }
+utoipa-axum = "0.2"
+utoipa-scalar = { version = "0.3", features = ["axum"] }
 
 
 [dev-dependencies]
