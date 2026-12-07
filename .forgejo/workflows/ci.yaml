@@ -43,7 +43,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Build release binary
-        run: cargo build --release mailsleter
+        run: cargo build --release
 
       - name: Run tests
         run: cargo test

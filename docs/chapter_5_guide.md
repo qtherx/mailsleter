@@ -1,91 +1,90 @@
 # Chapter 5: Going Live — Deploying Our Axum Application (2026 Perspective)
 
-In **Chapter 5 (Going Live)**, we take the working newsletter application and deploy it to a live cloud environment.
+This guide follows the exact progression of **Chapter 5 (Going Live)** in _Zero to Production in Rust_, adapted for **Axum + Tower + modern Rust (2026 edition)**.
 
-While the original book specifically walked through **DigitalOcean App Platform** using `cargo-chef` and `actix-web`, the core challenges remain universal:
-1. Building minimal, secure Docker images for compiled Rust binaries.
-2. Compiling queries with **`sqlx` offline mode** without needing a live PostgreSQL instance in the build environment.
-3. Multi-stage Docker builds with fast caching (`cargo-chef`).
-4. Hierarchical configuration (local vs production) via environment variables and configuration files.
-5. Deploying to modern cloud platforms (Self-hosted Dokku/Coolify, Fly.io, Railway, Kubernetes, or DigitalOcean).
+Instead of dumping the final architecture all at once, we will build it up step by step—starting from `sqlx` offline mode, moving through multi-stage Docker builds, then hierarchical configuration, and finally Traefik integration for production deployment.
 
 ---
 
-## 1. High-Level Concepts & Modern 2026 Adaptations
+## 5.1–5.2 Unknown Unknowns & Deployment Prerequisites
 
-| Topic | In the Book (2022) | Modern Best Practice (2026) |
-| :--- | :--- | :--- |
-| **Server Binding** | `actix-web` listening on `127.0.0.1:8000` | In Docker/Containers, **must bind to `0.0.0.0`**, not `127.0.0.1`. Axum: `tokio::net::TcpListener::bind("0.0.0.0:8000")`. |
-| **Configuration** | `config` crate reading `yaml` | `config` crate reading hierarchical YAML/TOML/JSON + environment variable overrides (e.g. `APP_DATABASE__PASSWORD`). |
-| **Secrets & Passwords** | `secrecy` crate | `secrecy` with `ExposeSecret` for building DB connection options dynamically. |
-| **Compile-time SQL in CI/Docker** | `cargo sqlx prepare` creating `sqlx-data.json` | `sqlx-data.json` checked into Git. In Docker/CI, `SQLX_OFFLINE=true cargo build` builds without a database connection. |
-| **Build Caching** | Multi-stage Docker with `cargo-chef` | Still the **gold standard** for Rust Docker builds. Alternatively, Nix / `crane` container images. |
-| **Base Images** | `debian:bullseye-slim` | `debian:bookworm-slim` or `distroless/cc-debian12` or statically linked Alpine with `x86_64-unknown-linux-musl`. |
+When you deploy a Rust application to production, you will encounter **unknown unknowns**—bugs and failure modes you didn't anticipate. Without proper build tooling and configuration, you are flying blind.
+
+In our case, we're deploying to a self-hosted VPS at `z2p.voidp.uz` behind a **Traefik** reverse proxy that handles domains and SSL termination. This means our application inside the container needs to listen on `0.0.0.0` so Traefik can route traffic to it.
 
 ---
 
-## 2. Docker Architecture with `cargo-chef`
+## 5.3 `sqlx` Offline Mode
 
-Rust builds in Docker can be painfully slow because any change to `src/` invalidates the layer, re-downloading and re-compiling all dependencies.
+### Step 1: Generate offline query metadata locally
 
-`cargo-chef` solves this by splitting the build into:
-1. **Compute recipe**: analyzes `Cargo.lock` and `Cargo.toml`.
-2. **Cook dependencies**: builds all external crates in isolation (cached layer).
-3. **Build application**: only compiles your actual code in `src/`.
+Because Docker build runners do not have network access to our production database, we need to prepare `sqlx` data offline first:
 
-```mermaid
-flowchart TD
-    A["Chef Stage: cargo chef prepare<br>(Generates recipe.json)"] --> B["Planner Stage: cargo chef cook<br>(Builds and caches external deps)"]
-    B --> C["Builder Stage: cargo build --release<br>(Builds only our app code with SQLX_OFFLINE=true)"]
-    C --> D["Runtime Stage: debian:bookworm-slim<br>(Copies binary + configuration files, runs non-root)"]
-```
-
----
-
-## 3. Step-by-Step Implementation
-
-### Step 1: Handling `sqlx` Offline Mode
-
-Because Docker build runners do not have network access to our production database:
 1. Ensure your local DB is running and migrations are applied:
    ```bash
    cargo sqlx migrate run
    ```
 2. Generate the offline query metadata:
    ```bash
-   cargo sqlx prepare -- --bin mailsleter
+   cargo sqlx prepare --bin mailsleter
    ```
-   *(This creates or updates `sqlx-data.json` in your project root. Commit this file to Git).*
-3. In CI and Docker builds, we set:
+   *(This creates or updates `sqlx-data.json` in your project root. Commit this file to Git.)*
+3. In CI and Docker builds, we set the environment variable to use the offline metadata:
    ```dockerfile
    ENV SQLX_OFFLINE=true
    ```
 
+**Why this matters:** Without `SQLX_OFFLINE=true`, your Docker builds will fail or require a live PostgreSQL instance during the build—neither of which is practical in CI or constrained container environments.
+
 ---
 
-### Step 2: Production Multi-Stage `Dockerfile`
+## 5.4 Multi-Stage Docker Build with `cargo-chef`
 
-Here is the production-ready `Dockerfile` optimized for `cargo-chef`, `sqlx`, and modern Axum:
+### Step 2: Understanding the three-stage build
+
+Rust builds in Docker can be painfully slow because any change to `src/` invalidates the layer, re-downloading and re-compiling all dependencies.
+
+`cargo-chef` solves this by splitting the build into logical stages:
+
+```mermaid
+flowchart TD
+    A["Chef Stage: cargo chef prepare<br/>(Generates recipe.json)"] --> B["Planner Stage: cargo chef cook<br/>(Builds and caches external deps)"]
+    B --> C["Builder Stage: cargo build --release<br/>(Builds only our app code with SQLX_OFFLINE=true)"]
+    C --> D["Runtime Stage: debian:bookworm-slim<br/>(Copies binary + configuration, runs non-root)"]
+```
+
+- **Stage 1 (Chef):** Analyzes `Cargo.toml` and `Cargo.lock` to generate a `recipe.json`—a minimal representation of what dependencies you need.
+- **Stage 2 (Planner):** Uses `recipe.json` to build and cache all external crates. This layer is **only invalidated when `Cargo.lock` changes**.
+- **Stage 3 (Builder):** Compiles your actual application code on top of the cached dependencies.
+- **Stage 4 (Runtime):** A lean production image with only the binary and configuration files.
+
+**The key insight:** Edit `src/` and only the Builder stage re-runs. Edit `Cargo.lock` and only the Planner stage re-runs. This gives you near-instant feedback loops during development.
+
+---
+
+## 5.5 Production `Dockerfile`
+
+### Step 3: Building the production Docker image
+
+Here is the production-ready `Dockerfile` optimized for `cargo-chef`, `sqlx`, and modern Axum. We'll build this up incrementally.
 
 ```dockerfile
-# ---------------------------------------------------
 # Stage 1: Base Chef Environment
-# ---------------------------------------------------
 FROM rust:1.85-slim-bookworm AS chef
 RUN cargo install cargo-chef
 WORKDIR /app
+```
 
-# ---------------------------------------------------
+```dockerfile
 # Stage 2: Recipe Planner
-# ---------------------------------------------------
 FROM chef AS planner
 COPY . .
 # Compute a lock-like recipe file for dependency caching
 RUN cargo chef prepare --recipe-path recipe.json
+```
 
-# ---------------------------------------------------
+```dockerfile
 # Stage 3: Builder (Cook dependencies, then compile binary)
-# ---------------------------------------------------
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 # Build dependencies - this layer is cached unless Cargo.lock changes!
@@ -96,10 +95,10 @@ COPY . .
 ENV SQLX_OFFLINE=true
 # Build the release binary
 RUN cargo build --release --bin mailsleter
+```
 
-# ---------------------------------------------------
+```dockerfile
 # Stage 4: Lean Runtime Environment
-# ---------------------------------------------------
 FROM debian:bookworm-slim AS runtime
 
 # Install OpenSSL and CA certificates (required for outbound HTTPS & TLS DB connections)
@@ -124,20 +123,29 @@ ENV APP_ENVIRONMENT=production
 ENTRYPOINT ["./mailsleter"]
 ```
 
+**Notice the gradual approach:** We start with just the chef setup, then add the planner, then the builder, and finally the runtime stage. Each stage builds on the previous one, and you can verify each stage works before moving on.
+
+**Why `0.0.0.0`?** Since Traefik at `z2p.voidp.uz` will route external traffic to our container, the Axum server inside must bind to `0.0.0.0` (not `127.0.0.1`). Traefik cannot route traffic to a container's loopback address.
+
 ---
 
-### Step 3: Hierarchical Configuration (`configuration.rs`)
+## 5.6 Hierarchical Configuration
+
+### Step 4: Configuration files for local vs production
 
 We configure the server to adapt cleanly across environments (`local` vs `production`):
 
-```text
+```
 configuration/
 ├── base.yaml          # Common default settings (e.g. app port: 8000)
 ├── local.yaml         # Local dev database host: 127.0.0.1
 └── production.yaml    # Production settings: requires_ssl: true
 ```
 
-#### `src/configuration.rs`:
+#### `src/configuration.rs` — step by step
+
+First, let's see how we read configuration from files and environment variables:
+
 ```rust
 use secrecy::{Secret, ExposeSecret};
 use serde_aux::field_attributes::deserialize_number_from_string;
@@ -220,11 +228,18 @@ pub fn get_configuration() -> Result<Settings, config::ConfigError> {
 }
 ```
 
+**How it works:**
+1. `base.yaml` provides defaults (e.g., port: 8000)
+2. `production.yaml` or `local.yaml` overrides environment-specific values
+3. Environment variables prefixed with `APP_` (with `__` as separator) override everything—this is how Traefik or your orchestration system injects secrets at runtime
+
 ---
 
-### Step 4: Connecting Axum Server in `src/main.rs`
+## 5.7 Axum Server with Traefik-Ready Binding
 
-In production, Axum must bind to `0.0.0.0`:
+### Step 5: Binding to `0.0.0.0` for Traefik
+
+In production, Axum must bind to `0.0.0.0` so that Traefik can route external traffic to it:
 
 ```rust
 use mailsleter::configuration::get_configuration;
@@ -261,11 +276,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+**Key point:** The `application.host` comes from your configuration—`127.0.0.1` for local development, `0.0.0.0` when behind Traefik on `z2p.voidp.uz`. This is controlled via the `APP_APPLICATION_HOST` environment variable or the `production.yaml` configuration file.
+
 ---
 
-## 4. `Cargo.toml` & Module Structure Changes
+## 5.8 `Cargo.toml` & Module Structure
 
-Add `config` and `serde-aux` to [Cargo.toml](file:///home/samandar/Projects/p/mailsleter/Cargo.toml), and export `pub mod configuration;` in `src/lib.rs`:
+### Step 6: Adding dependencies and exporting modules
+
+Add `config` and `serde-aux` to `[dependencies]`, and export `pub mod configuration;` in `src/lib.rs`:
 
 ```toml
 [dependencies]
@@ -273,11 +292,24 @@ config = "0.14"
 serde-aux = "4"
 ```
 
+```rust
+// src/lib.rs
+pub mod configuration;
+pub mod startup;
+pub mod telemetry;
+// ... other modules
+```
+
 ---
 
-## 5. Key Takeaways for Deployment
+## 5.9 Key Takeaways for Deployment
 
-1. **Host Binding:** Never hardcode `127.0.0.1` in containers; external reverse proxies (like Traefik, Nginx, or Docker port forwarding) cannot route traffic to container loopback. Use `0.0.0.0`.
+1. **Host Binding:** Never hardcode `127.0.0.1` in containers; external reverse proxies (like Traefik, Nginx, or Docker port forwarding) cannot route traffic to container loopback. Use `0.0.0.0` and configure the host via configuration/environment variables.
+
 2. **Fast CI & Docker Builds:** `cargo-chef` guarantees that editing your endpoints won't cause Docker to rebuild `tokio`, `axum`, or `sqlx` from scratch.
+
 3. **Compile-time SQL in CI:** `sqlx prepare` + `SQLX_OFFLINE=true` enables instant verification in Docker/Forgejo CI without provisioning temporary databases.
-4. **Environment Isolation:** Secrets are kept out of Git and configuration files, injected via `APP_DATABASE__PASSWORD` at runtime by your container orchestrator.
+
+4. **Environment Isolation:** Secrets are kept out of Git and configuration files, injected via `APP_DATABASE__PASSWORD` at runtime by your container orchestrator (Traefik in our case on `z2p.voidp.uz`).
+
+5. **Traefik Integration:** Since Traefik handles domain routing and SSL termination, your application only needs to worry about listening on `0.0.0.0` and reading its configuration from environment variables or configuration files.

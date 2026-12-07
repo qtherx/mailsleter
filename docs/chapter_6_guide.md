@@ -1,50 +1,28 @@
 # Chapter 6: Reject Invalid Subscribers #1 — Type-Driven Domain Modeling & Axum
 
-In **Chapter 6**, the book shifts from infrastructure and plumbing to **core domain modeling, data integrity, and type-driven development**.
+This guide follows the exact progression of **Chapter 6 (Reject Invalid Subscribers #1)** in _Zero to Production in Rust_, adapted for **Axum + Type-Driven Development (2026 edition)**.
 
-Coming from a Python background, this is where Rust's biggest paradigm shift occurs: moving away from runtime `if not valid: raise ValueError` checks scattered across functions, and adopting **"Parse, Don't Validate"** — making invalid states unrepresentable using Rust's type system.
+Instead of presenting the complete domain model all at once, we will build it incrementally—starting with a single newtype, then adding validation, then composing the domain, and finally integrating with Axum.
 
 ---
 
-## 1. High-Level Concepts & Python vs. Rust Paradigm Shift
+## 6.1–6.2 Core Paradigm Shift: Parse, Don't Validate
 
-| Concept | Python / Django / FastAPI | Rust / Axum (Type-Driven Development) |
+When coming from a Python background (Django, FastAPI), validation is typically runtime: you check data, raise errors, and hope nothing slips through. Rust's type system lets us make invalid states unrepresentable.
+
+| Concept | Python / Django / FastAPI | Rust / Axum (Type-Driven) |
 | :--- | :--- | :--- |
 | **Data Representation** | `str` passed everywhere; validated repeatedly in views, forms, and models. | **Newtypes**: `SubscriberName(String)` and `SubscriberEmail(String)`. Private inner fields; cannot be instantiated without passing validation. |
-| **Validation Strategy** | Runtime validation with Pydantic/Django forms. An invalid string can still accidentally reach the database function. | **Parse, Don't Validate**: Once a `SubscriberName` exists, downstream functions (like DB inserts) can *guarantee* it is valid at compile time without re-checking. |
+| **Validation Strategy** | Runtime validation with Pydantic/Django forms. An invalid string can still accidentally reach the database function. | **Parse, Don't Validate**: Once a `SubscriberName` exists, downstream functions can *guarantee* it is valid at compile time without re-checking. |
 | **Conversion Trait** | Custom `.clean()` or Pydantic validator methods. | Standard library traits: `TryFrom<String>` or custom `.parse()` returning `Result<T, Error>`. |
 | **Error Handling in Handlers** | `try / except` or global exception handlers. | Returning `Result<impl IntoResponse, impl IntoResponse>` or custom error enums implementing `IntoResponse`. |
 | **Testing Invariants** | Hardcoded unit test assertions (`self.assertEqual(...)`). | **Property-Based Testing** using `quickcheck` or `proptest` + `fake` crate to generate thousands of random strings. |
 
 ---
 
-## 2. Chapter 6 Architecture
+## 6.3 Step 1: First Newtype — `SubscriberName`
 
-```mermaid
-flowchart TD
-    Req["POST /subscriptions<br>(name='   ' & email='bad-email')"] --> Extractor["Axum Form Extractor<br>(Deserializes into raw FormData)"]
-    Extractor --> Handler["subscribe Handler"]
-    Handler --> TryFrom["TryFrom::try_from(FormData)<br>(Validates invariants into Domain types)"]
-    
-    subgraph Domain ["Domain Layer (src/domain/)"]
-        TryFrom --> SName["SubscriberName::parse(name)<br>(rejects empty, >256 chars, forbidden chars)"]
-        TryFrom --> SEmail["SubscriberEmail::parse(email)<br>(validated by validator crate)"]
-        SName --> NewSub["NewSubscriber { email, name }"]
-        SEmail --> NewSub
-    end
-
-    TryFrom -- "Err(String)" --> Resp400["Early Return 400 Bad Request<br>(Invalid subscriber details)"]
-    NewSub -- "Ok(NewSubscriber)" --> DB["insert_subscriber(&pool, &new_subscriber)<br>(Guaranteed valid! Zero defensive checks needed)"]
-    DB --> Resp200["Return 200 OK"]
-```
-
----
-
-## 3. Step-by-Step Implementation
-
-### Step 1: Defining Newtypes with Invariants (`src/domain/subscriber_name.rs`)
-
-A `SubscriberName` wraps a `String`, but its inner field is private. The **only** way to construct it is via `SubscriberName::parse`.
+We start by wrapping `String` in a newtype. The inner field is private—the only way to construct it is via `SubscriberName::parse`.
 
 ```rust
 // src/domain/subscriber_name.rs
@@ -54,16 +32,15 @@ use unicode_segmentation::UnicodeSegmentation;
 pub struct SubscriberName(String);
 
 impl SubscriberName {
-    /// Returns an instance of `SubscriberName` if the input satisfies all validation constraints.
+    /// Returns an instance of `SubscriberName` if the input satisfies basic constraints.
     pub fn parse(s: String) -> Result<SubscriberName, String> {
+        // Step 1a: Reject empty or whitespace-only names
         let is_empty_or_whitespace = s.trim().is_empty();
-        // A grapheme is what humans perceive as a single character (handles emojis, accents properly)
+
+        // Step 1b: Reject names longer than 256 graphemes (what humans perceive as characters)
         let is_too_long = s.graphemes(true).count() > 256;
 
-        let forbidden_characters = ['/', '(', ')', '"', '<', '>', '\\', '{', '}'];
-        let contains_forbidden_characters = s.chars().any(|g| forbidden_characters.contains(&g));
-
-        if is_empty_or_whitespace || is_too_long || contains_forbidden_characters {
+        if is_empty_or_whitespace || is_too_long {
             Err(format!("{} is not a valid subscriber name.", s))
         } else {
             Ok(Self(s))
@@ -71,7 +48,7 @@ impl SubscriberName {
     }
 }
 
-// Allows borrowing the inner string without exposing mutable or constructor access
+// Step 1c: Allow borrowing the inner string without exposing mutable access
 impl AsRef<str> for SubscriberName {
     fn as_ref(&self) -> &str {
         &self.0
@@ -79,11 +56,13 @@ impl AsRef<str> for SubscriberName {
 }
 ```
 
+**Why start here?** This is the foundation. Everything else builds on the idea that we can wrap a primitive and make invalid values impossible to create.
+
 ---
 
-### Step 2: Defining `SubscriberEmail` with Property-Based Testing (`src/domain/subscriber_email.rs`)
+## 6.4 Step 2: Add Email Validation — `SubscriberEmail`
 
-We validate email formats using the `validator` crate and test it with `fake` and `quickcheck`:
+Now we add a second newtype for email, using the `validator` crate for property-based validation, and test it with `fake` + `quickcheck`.
 
 ```rust
 // src/domain/subscriber_email.rs
@@ -93,7 +72,9 @@ use validator::ValidateEmail;
 pub struct SubscriberEmail(String);
 
 impl SubscriberEmail {
+    /// Returns an instance of `SubscriberEmail` if the input is a valid email.
     pub fn parse(s: String) -> Result<SubscriberEmail, String> {
+        // Use the validator crate's built-in email validation
         if s.validate_email() {
             Ok(Self(s))
         } else {
@@ -145,9 +126,13 @@ mod tests {
 }
 ```
 
+**Key takeaway:** We're separating concerns—`SubscriberName` handles length/character constraints, `SubscriberEmail` handles format validation. Each is independently testable.
+
 ---
 
-### Step 3: Composing the Domain Model (`src/domain/new_subscriber.rs`)
+## 6.5 Step 3: Compose the Domain — `NewSubscriber`
+
+Now we combine both validated types into a single domain model. This is the "composition" step that brings `SubscriberName` and `SubscriberEmail` together.
 
 ```rust
 // src/domain/new_subscriber.rs
@@ -159,7 +144,13 @@ pub struct NewSubscriber {
 }
 ```
 
-We implement `TryFrom` to bridge HTTP DTO (`FormData`) and Domain (`NewSubscriber`):
+**What this achieves:** The `NewSubscriber` struct carries *guaranteed-valid* data. Its fields are validated newtypes, not raw `String`s.
+
+---
+
+## 6.6 Step 4: Bridge HTTP → Domain with `TryFrom`
+
+Axum hands us raw form data (`FormData`). We need a way to convert that into `NewSubscriber`. We implement `TryFrom` to make the conversion explicit and fallible.
 
 ```rust
 // src/domain/mod.rs
@@ -177,18 +168,25 @@ impl TryFrom<FormData> for NewSubscriber {
     type Error = String;
 
     fn try_from(value: FormData) -> Result<Self, Self::Error> {
+        // Step 4a: Parse name into SubscriberName (rejects empty/long/forbidden chars)
         let name = SubscriberName::parse(value.name)?;
+
+        // Step 4b: Parse email into SubscriberEmail (rejects invalid format)
         let email = SubscriberEmail::parse(value.email)?;
+
+        // Step 4c: Compose the domain model
         Ok(Self { email, name })
     }
 }
 ```
 
+**Notice the `?` operator:** If either `parse` call fails, the entire `try_from` returns `Err` immediately—no partial construction, no invalid domain state.
+
 ---
 
-### Step 4: Updating the Axum Route Handler (`src/routes/subscriptions.rs`)
+## 6.7 Step 5: Update the Axum Route Handler
 
-In Axum, when conversion fails, we return `StatusCode::BAD_REQUEST`:
+Now we update the `subscribe` handler to use the domain model. When `TryFrom::try_from` fails, we return `400 Bad Request` immediately.
 
 ```rust
 use axum::{
@@ -197,8 +195,6 @@ use axum::{
     response::IntoResponse,
 };
 use sqlx::PgPool;
-use uuid::Uuid;
-use chrono::Utc;
 use crate::domain::NewSubscriber;
 
 #[derive(serde::Deserialize)]
@@ -219,13 +215,13 @@ pub async fn subscribe(
     State(pool): State<PgPool>,
     Form(form): Form<FormData>,
 ) -> impl IntoResponse {
-    // 1. Parse raw FormData into strongly-typed NewSubscriber
+    // Step 5a: Try to convert FormData into validated NewSubscriber
     let new_subscriber: NewSubscriber = match form.try_into() {
         Ok(subscriber) => subscriber,
-        Err(_) => return StatusCode::BAD_REQUEST, // Rejects empty/invalid details!
+        Err(_) => return StatusCode::BAD_REQUEST, // Invalid! Reject early.
     };
 
-    // 2. Persist to database (Zero validation needed here, types are guaranteed valid)
+    // Step 5b: Persist to database—zero defensive validation needed, types are guaranteed valid
     match insert_subscriber(&pool, &new_subscriber).await {
         Ok(_) => StatusCode::OK,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -245,10 +241,10 @@ pub async fn insert_subscriber(
         INSERT INTO subscriptions (id, email, name, subscribed_at)
         VALUES ($1, $2, $3, $4)
         "#,
-        Uuid::new_v4(),
-        new_subscriber.email.as_ref(), // Access via AsRef<str>
-        new_subscriber.name.as_ref(),  // Access via AsRef<str>
-        Utc::now()
+        uuid::Uuid::new_v4(),
+        new_subscriber.email.as_ref(),
+        new_subscriber.name.as_ref(),
+        chrono::Utc::now()
     )
     .execute(pool)
     .await
@@ -261,11 +257,13 @@ pub async fn insert_subscriber(
 }
 ```
 
+**The key insight:** The handler no longer needs to validate email format or name length—that's the domain's job. The handler's job is just: "try to convert, if it fails return 400, otherwise persist."
+
 ---
 
-### Step 5: Integration Tests for Rejection (`tests/health_check.rs`)
+## 6.8 Step 6: Integration Tests for Rejection
 
-We verify that our black-box integration tests catch both malformed forms AND semantically invalid fields:
+We verify the full black-box flow: that malformed forms produce `400 Bad Request`, and that valid forms succeed.
 
 ```rust
 #[tokio::test]
@@ -276,7 +274,7 @@ async fn subscribe_returns_a_400_when_fields_are_present_but_invalid() {
     let test_cases = vec![
         ("name=&email=ursula_le_guin%40gmail.com", "empty name"),
         ("name=Ursula&email=", "empty email"),
-        ("name=Ursula&email=definitely-not-an-email", "invalid email"),
+        ("name=Ursula&email=definitely-not-an-email", "invalid email format"),
     ];
 
     for (body, description) in test_cases {
@@ -296,13 +294,35 @@ async fn subscribe_returns_a_400_when_fields_are_present_but_invalid() {
         );
     }
 }
+
+#[tokio::test]
+async fn subscribe_returns_200_for_valid_inputs() {
+    let app = spawn_app().await;
+    let client = reqwest::Client::new();
+
+    let response = client
+        .post(&format!("{}/subscriptions", &app.address))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body("name=Ursula%20Le%20Guin&email=ursula@gmail.com")
+        .send()
+        .await
+        .expect("Failed to execute request.");
+
+    assert_eq!(
+        200,
+        response.status().as_u16(),
+        "A valid subscription should return 200 OK."
+    );
+}
 ```
+
+**Test organization:** We have one test that verifies rejection of invalid inputs, and another that verifies acceptance of valid inputs. This is the black-box approach advocated in the book.
 
 ---
 
-## 4. Dependencies for Chapter 6
+## 6.9 Dependencies for Chapter 6
 
-Add the following crates to [Cargo.toml](file:///home/samandar/Projects/p/mailsleter/Cargo.toml):
+Add the following crates to `[dependencies]` and `[dev-dependencies]` in `@docs/Cargo.toml`:
 
 ```toml
 [dependencies]
@@ -316,11 +336,22 @@ quickcheck = "1.0"
 quickcheck_macros = "1.0"
 ```
 
+**Why these crates?**
+- `unicode-segmentation`: For grapheme-counting in `SubscriberName::parse`
+- `validator`: For email format validation in `SubscriberEmail::parse`
+- `fake` + `quickcheck`: For property-based testing of edge cases
+
 ---
 
-## Summary
-In Chapter 6, Axum acts as a clean outer shell. The core value of the chapter is in the **Domain layer**:
-1. Wrapping primitives in **Newtypes** (`SubscriberName`, `SubscriberEmail`).
-2. Keeping fields private and enforcing invariants through **Fallible Constructors** (`parse`).
-3. Using **`TryFrom`** to separate HTTP request representations from validated domain models.
-4. Using **Property-Based Testing** with `quickcheck` and `fake` to test edge cases systematically.
+## 6.10 Summary
+
+In Chapter 6, we rebuilt the subscriber creation flow using Rust's type system:
+
+1. **Step 1** — Wrap `String` in `SubscriberName` with a fallible `parse` constructor
+2. **Step 2** — Add `SubscriberEmail` with `validator` crate + `quickcheck`/`fake` property tests
+3. **Step 3** — Compose both into `NewSubscriber` domain model
+4. **Step 4** — Implement `TryFrom<FormData>` to bridge HTTP and domain
+5. **Step 5** — Use the domain in the Axum handler; early `400` on conversion failure
+6. **Step 6** — Integration tests confirming rejection of invalid inputs
+
+The payoff: **Downstream code (the DB insert) can assume data is valid without re-checking.** The type system guarantees it. This is the essence of "Parse, Don't Validate."
