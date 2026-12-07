@@ -1,29 +1,30 @@
 # Chapter 7: Reject Invalid Subscribers #2 — Outbound HTTP, Wiremock & Axum
 
-In **Chapter 7**, our application stops being an isolated island:
-1. We build an **outbound HTTP client** (`EmailClient`) using `reqwest` to deliver emails via a third-party email provider (e.g. Postmark/SendGrid).
-2. We practice **mocking external HTTP APIs** using **`wiremock`**.
-3. We redesign our test suite into an idiomatic, reusable **Black-Box Test Harness (`TestApp`)**.
-4. We implement **double opt-in email confirmation**:
-   - Subscriptions are inserted with `status = 'pending_confirmation'`.
-   - A random crypto-secure token is generated and persisted in `subscription_tokens`.
-   - An email is dispatched with a confirmation link containing the token.
-   - We implement `GET /subscriptions/confirm?subscription_token=...` to transition the status to `'confirmed'`.
+This guide follows the gradual progression of **Chapter 7** in _Zero to Production in Rust_, adapted to our current **Axum 0.8 + `utoipa-axum` + `sqlx 0.9` + `secrecy 0.10`** stack.
+
+Instead of dumping the entire implementation at once, we will build it step by step:
+1. Configure email client settings in [`src/configuration.rs`](../src/configuration.rs).
+2. Build [`EmailClient`](../src/email_client.rs) incrementally and test it in isolation with `wiremock`.
+3. Introduce `AppState` in [`src/startup.rs`](../src/startup.rs) so `OpenApiRouter` shares `PgPool`, `EmailClient`, and `base_url`.
+4. Add the database migration for `status` and `subscription_tokens`.
+5. Update `POST /subscriptions` to persist tokens and send confirmation emails.
+6. Implement `GET /subscriptions/confirm` with `Query` and `#[utoipa::path]`.
+7. Upgrade `tests/` into a reusable `TestApp` harness.
 
 ---
 
-## 1. High-Level Concepts & Axum Differences
+## 7.1 High-Level Concepts & Our Stack
 
-| Concept | `actix-web` (In the Book) | `axum` (Our Stack) | Why `axum` in 2026? |
+| Concept | `actix-web` (In the Book) | Our Stack (`axum` 0.8 + `utoipa-axum`) | Why This Matters |
 | :--- | :--- | :--- | :--- |
-| **Injecting `EmailClient`** | `App::new().app_data(web::Data::new(email_client))` | Multi-dependency state via `AppState` struct: `.with_state(app_state)` | Axum state can be a custom struct holding `PgPool`, `EmailClient`, base URL, etc. All strongly typed and checked at compile time. |
-| **Extracting Query Parameters** | `web::Query<Parameters>` | `axum::extract::Query<Parameters>` | Straightforward serde-deserialized query strings (`?subscription_token=abc`). |
-| **Outbound Connection Pooling** | Single `reqwest::Client` stored in `web::Data` | `reqwest::Client` is cheaply cloneable (`Arc` under the hood) and stored inside `EmailClient` in `AppState`. | High-performance socket reuse across concurrent Tokio tasks. |
-| **Testing Harness (`TestApp`)** | `spawn_app` booting Actix server | `spawn_app` booting Axum with dynamic TCP listener, ephemeral PostgreSQL test database, and `wiremock::MockServer`. | Test isolation: Every integration test runs against its own freshly migrated, isolated PostgreSQL database and mock server. |
+| **Shared State** | `App::new().app_data(web::Data::new(...))` | `AppState` struct passed to `OpenApiRouter::with_state(state)` | Compile-time checked, strongly typed state shared across all handlers. |
+| **Secrets** | `secrecy::Secret<String>` (`secrecy` 0.8) | `secrecy::SecretString` (`secrecy` 0.10) | Our `Cargo.toml` uses `secrecy = "0.10"`, where `SecretString` is the standard type alias. |
+| **Query Parameters** | `web::Query<Parameters>` | `axum::extract::Query<Parameters>` | Deserializes `?subscription_token=...` directly into a typed struct. |
+| **OpenAPI Docs** | Manual or external | `#[utoipa::path(...)]` + `routes!(...)` | Every new endpoint (like `/subscriptions/confirm`) automatically appears in `/docs` (Scalar). |
 
 ---
 
-## 2. Architecture & Confirmation Flow
+## 7.2 Confirmation Flow
 
 ```mermaid
 sequenceDiagram
@@ -48,31 +49,66 @@ sequenceDiagram
 
 ---
 
-## 3. Step-by-Step Implementation
+## 7.3 Step 1: Email Configuration (`src/configuration.rs`)
 
-### Step 1: Building the `EmailClient` (`src/email_client.rs`)
+Before writing any HTTP client code, we need configuration for the email provider (base URL, sender address, authorization token, and timeout) plus `base_url` on `AppSettings` so we can build confirmation links.
 
-We build a dedicated client using `reqwest` with explicit timeouts and connection pooling:
+Add `EmailClientSettings` to [`src/configuration.rs`](../src/configuration.rs):
+
+```rust
+// src/configuration.rs
+#[derive(Deserialize)]
+pub struct Settings {
+    pub app: AppSettings,
+    pub db: DBSettings,
+    pub email_client: EmailClientSettings,
+}
+
+#[derive(Deserialize)]
+pub struct AppSettings {
+    pub host: String,
+    pub port: u16,
+    pub base_url: String,
+}
+
+#[derive(Deserialize)]
+pub struct EmailClientSettings {
+    pub base_url: String,
+    pub sender_email: String,
+    pub authorization_token: secrecy::SecretString,
+    pub timeout_milliseconds: u64,
+}
+```
+
+**Why start here?** Keeping configuration strongly typed lets `config` deserialize `config.yaml` / `APP__EMAIL_CLIENT__*` environment variables automatically.
+
+---
+
+## 7.4 Step 2: Building `EmailClient` Incrementally (`src/email_client.rs`)
+
+### 2a. The Struct and Constructor
+
+Start with a minimal struct wrapping `reqwest::Client`. Because `reqwest::Client` uses an `Arc` internally, deriving `Clone` on `EmailClient` is cheap.
 
 ```rust
 // src/email_client.rs
 use crate::domain::SubscriberEmail;
 use reqwest::Client;
-use secrecy::{ExposeSecret, Secret};
+use secrecy::{ExposeSecret, SecretString};
 
 #[derive(Clone)]
 pub struct EmailClient {
     http_client: Client,
     base_url: String,
     sender: SubscriberEmail,
-    authorization_token: Secret<String>,
+    authorization_token: SecretString,
 }
 
 impl EmailClient {
     pub fn new(
         base_url: String,
         sender: SubscriberEmail,
-        authorization_token: Secret<String>,
+        authorization_token: SecretString,
         timeout: std::time::Duration,
     ) -> Self {
         let http_client = Client::builder()
@@ -87,7 +123,27 @@ impl EmailClient {
             authorization_token,
         }
     }
+}
+```
 
+**Why `Arc` under the hood matters:** `reqwest::Client` manages a connection pool internally. Cloning `EmailClient` into every Axum handler or `AppState` reuses the same pool and TCP connections instead of opening new sockets per request.
+
+### 2b. Adding `send_email`
+
+Next, define the JSON payload expected by the email provider (e.g. Postmark) and implement `send_email`:
+
+```rust
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct SendEmailRequest<'a> {
+    from: &'a str,
+    to: &'a str,
+    subject: &'a str,
+    html_body: &'a str,
+    text_body: &'a str,
+}
+
+impl EmailClient {
     pub async fn send_email(
         &self,
         recipient: &SubscriberEmail,
@@ -106,7 +162,10 @@ impl EmailClient {
 
         self.http_client
             .post(&url)
-            .header("X-Postmark-Server-Token", self.authorization_token.expose_secret())
+            .header(
+                "X-Postmark-Server-Token",
+                self.authorization_token.expose_secret(),
+            )
             .json(&request_body)
             .send()
             .await?
@@ -115,40 +174,48 @@ impl EmailClient {
         Ok(())
     }
 }
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "PascalCase")]
-struct SendEmailRequest<'a> {
-    from: &'a str,
-    to: &'a str,
-    subject: &'a str,
-    html_body: &'a str,
-    text_body: &'a str,
-}
 ```
+
+Notice `.error_for_status()?`: `reqwest` does not treat `4xx`/`5xx` responses as `Err` by default, so we explicitly convert non-2xx responses into errors.
+
+**Key takeaway:** `SendEmailRequest` uses `#[serde(rename_all = "PascalCase")]` to match Postmark's JSON schema while keeping our Rust fields idiomatic `snake_case`.
 
 ---
 
-### Step 2: Testing `EmailClient` with `wiremock`
+## 7.5 Step 3: Testing `EmailClient` with `wiremock`
 
-We write unit/component tests in `tests/api/` or `src/email_client.rs` verifying success, timeouts, and error status handling:
+Instead of hitting a real email API in tests, we spin up a local `wiremock::MockServer` per test.
+
+Start with a single happy-path test in `src/email_client.rs`:
 
 ```rust
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claims::{assert_err, assert_ok};
+    use claims::assert_ok;
     use fake::faker::internet::en::SafeEmail;
     use fake::faker::lorem::en::{Paragraph, Sentence};
     use fake::Fake;
-    use wiremock::matchers::{any, header, header_exists, method, path};
+    use wiremock::matchers::{header, header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    fn email() -> SubscriberEmail {
+        SubscriberEmail::parse(SafeEmail().fake()).unwrap()
+    }
+
+    fn email_client(base_url: String) -> EmailClient {
+        EmailClient::new(
+            base_url,
+            email(),
+            SecretString::from("test-token".to_string()),
+            std::time::Duration::from_millis(200),
+        )
+    }
+
     #[tokio::test]
-    async fn send_email_fires_a_request_to_base_url() {
-        // Arrange
+    async fn send_email_sends_the_expected_request() {
         let mock_server = MockServer::start().await;
-        let email_client = email_client(mock_server.uri());
+        let client = email_client(mock_server.uri());
 
         Mock::given(header_exists("X-Postmark-Server-Token"))
             .and(header("Content-Type", "application/json"))
@@ -159,70 +226,153 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // Act
-        let outcome = email_client
-            .send_email(&email(), &subject(), &content(), &content())
-            .await;
+        let subject: String = Sentence(1..2).fake();
+        let content: String = Paragraph(1..10).fake();
 
-        // Assert
+        let outcome = client.send_email(&email(), &subject, &content, &content).await;
         assert_ok!(outcome);
     }
 }
 ```
 
+Once that passes, add two more focused tests:
+1. `send_email_fails_if_the_server_returns_500` — respond with `ResponseTemplate::new(500)` and `assert_err!(outcome)`.
+2. `send_email_times_out_if_the_server_takes_too_long` — respond with `ResponseTemplate::new(200).set_delay(Duration::from_secs(180))` and `assert_err!(outcome)`.
+
+**What this achieves:** We verify our HTTP client's headers, payload, error handling, and timeout behavior deterministically—no network calls, no flaky external APIs.
+
 ---
 
-### Step 3: Axum Application State (`AppState`)
+## 7.6 Step 4: Introducing `AppState` in `src/startup.rs`
 
-In Axum, when passing multiple shared dependencies (`PgPool`, `EmailClient`, base URL string), we group them into a single `AppState` struct (or use Axum's `FromRef` pattern):
+Currently, [`src/startup.rs`](../src/startup.rs) passes `PgPool` directly to `.with_state(pool)`. To share `PgPool`, `EmailClient`, and `base_url`, we wrap them in `AppState`:
 
 ```rust
 // src/startup.rs
-use axum::{
-    routing::{get, post},
-    Router,
-};
-use sqlx::PgPool;
-use crate::email_client::EmailClient;
-use crate::routes::{confirm, health_check, subscribe};
-
 #[derive(Clone)]
 pub struct AppState {
     pub db_pool: PgPool,
     pub email_client: EmailClient,
-    pub base_url: String, // e.g. "http://127.0.0.1:8000" (needed to craft confirmation links)
-}
-
-pub fn app(state: AppState) -> Router {
-    Router::new()
-        .route("/health_check", get(health_check))
-        .route("/subscriptions", post(subscribe))
-        .route("/subscriptions/confirm", get(confirm))
-        .with_state(state)
+    pub base_url: String,
 }
 ```
 
+Then update `app(...)` to accept `AppState`:
+
+```rust
+pub fn app(state: AppState) -> Router {
+    // ... middleware_stack ...
+
+    let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(crate::routes::health))
+        .routes(routes!(crate::routes::subscribe))
+        .routes(routes!(crate::routes::confirm))
+        .with_state(state)
+        .split_for_parts();
+
+    router
+        .merge(Scalar::with_url("/docs", api))
+        .layer(middleware_stack)
+}
+```
+
+Existing handlers that used `State(pool): State<PgPool>` will now use `State(state): State<AppState>` and access `state.db_pool`.
+
+**Why `AppState`?** Unlike `actix-web` where each dependency is registered separately via `.app_data(...)`, Axum's `with_state` takes a single state type—bundling them in `AppState` keeps all shared dependencies compile-time checked.
+
 ---
 
-### Step 4: The Confirmation Endpoint (`GET /subscriptions/confirm`)
+## 7.7 Step 5: Database Migration for Confirmation
 
-In Axum, query parameters are extracted with `Query`:
+We need two schema changes:
+1. A `status` column on `subscriptions` (`pending_confirmation` -> `confirmed`).
+2. A `subscription_tokens` table mapping random tokens to `subscriber_id`.
+
+Create a new migration with `sqlx migrate add create_subscription_tokens_table` (and/or add `status` to `subscriptions`):
+
+```sql
+-- Add status to subscriptions
+ALTER TABLE subscriptions ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed';
+
+-- Create subscription_tokens table
+CREATE TABLE subscription_tokens(
+   subscription_token TEXT NOT NULL,
+   subscriber_id uuid NOT NULL
+      REFERENCES subscriptions (id),
+   PRIMARY KEY (subscription_token)
+);
+```
+
+**Why `DEFAULT 'confirmed'`?** Existing rows in `subscriptions` already existed before double opt-in, so defaulting them to `'confirmed'` keeps migrations backwards-compatible while new signups explicitly insert `'pending_confirmation'`.
+
+---
+
+## 7.8 Step 6: Updating `subscribe` to Send Confirmation Emails
+
+In [`src/routes/subscriptions.rs`](../src/routes/subscriptions.rs), `subscribe` now performs three steps:
+1. Insert the subscriber with `status = 'pending_confirmation'`.
+2. Generate a 25-character alphanumeric token (`rand`) and store it in `subscription_tokens`.
+3. Send the confirmation email containing `{base_url}/subscriptions/confirm?subscription_token={token}`.
+
+```rust
+fn generate_subscription_token() -> String {
+    let mut rng = rand::rng();
+    std::iter::repeat_with(|| rng.sample(rand::distr::Alphanumeric))
+        .map(char::from)
+        .take(25)
+        .collect()
+}
+```
+
+Inside `subscribe`:
+
+```rust
+let subscription_token = generate_subscription_token();
+store_token(&state.db_pool, subscriber_id, &subscription_token).await?;
+
+send_confirmation_email(
+    &state.email_client,
+    new_subscriber,
+    &state.base_url,
+    &subscription_token,
+)
+.await?;
+```
+
+*(In Chapter 8, we will wrap the two DB inserts in a SQL transaction so partial failures don't leave orphaned rows.)*
+
+---
+
+## 7.9 Step 7: The Confirmation Endpoint (`GET /subscriptions/confirm`)
+
+Create `src/routes/subscriptions_confirm.rs` and register it in `src/routes/mod.rs`. Because we use `utoipa-axum`, annotate it with `#[utoipa::path(...)]`:
 
 ```rust
 // src/routes/subscriptions_confirm.rs
+use crate::startup::AppState;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::IntoResponse,
 };
-use crate::startup::AppState;
 use uuid::Uuid;
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::IntoParams)]
 pub struct Parameters {
     pub subscription_token: String,
 }
 
+#[utoipa::path(
+    get,
+    path = "/subscriptions/confirm",
+    tag = "subscriptions",
+    params(Parameters),
+    responses(
+        (status = 200, description = "Subscriber confirmed"),
+        (status = 401, description = "Invalid or unknown token"),
+        (status = 500, description = "Internal server error")
+    )
+)]
 #[tracing::instrument(name = "Confirm a pending subscriber", skip(state, parameters))]
 pub async fn confirm(
     State(state): State<AppState>,
@@ -234,9 +384,7 @@ pub async fn confirm(
     };
 
     match id {
-        // Token doesn't exist
         None => StatusCode::UNAUTHORIZED,
-        // Token exists -> update subscriber to 'confirmed'
         Some(subscriber_id) => {
             if confirm_subscriber(&state.db_pool, subscriber_id).await.is_err() {
                 return StatusCode::INTERNAL_SERVER_ERROR;
@@ -245,139 +393,59 @@ pub async fn confirm(
         }
     }
 }
-
-async fn get_subscriber_id_from_token(
-    pool: &sqlx::PgPool,
-    token: &str,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let result = sqlx::query!(
-        "SELECT subscriber_id FROM subscription_tokens WHERE subscription_token = $1",
-        token
-    )
-    .fetch_optional(pool)
-    .await?;
-
-    Ok(result.map(|r| r.subscriber_id))
-}
-
-async fn confirm_subscriber(
-    pool: &sqlx::PgPool,
-    subscriber_id: Uuid,
-) -> Result<(), sqlx::Error> {
-    sqlx::query!(
-        r#"UPDATE subscriptions SET status = 'confirmed' WHERE id = $1"#,
-        subscriber_id
-    )
-    .execute(pool)
-    .await?;
-
-    Ok(())
-}
 ```
+
+**Notice the separation of concerns:** `Query<Parameters>` handles extracting and deserializing `?subscription_token=...` before the handler even runs; if the token is missing, Axum automatically returns `400 Bad Request`.
 
 ---
 
-### Step 5: Updating the `subscribe` Handler with Confirmation Links
+## 7.10 Step 8: Upgrading the Integration Tests (`TestApp`)
 
-When a subscriber signs up, we:
-1. Insert them with status `pending_confirmation`.
-2. Generate a random 25-character alphanumerical token (`rand::distributions::Alphanumeric`).
-3. Store the token in `subscription_tokens`.
-4. Dispatch an email using `email_client.send_email`:
-
-```rust
-// Inside subscribe handler:
-let subscription_token = generate_subscription_token();
-store_token(&state.db_pool, subscriber_id, &subscription_token).await?;
-
-send_confirmation_email(
-    &state.email_client,
-    new_subscriber,
-    &state.base_url,
-    &subscription_token,
-).await?;
-```
-
----
-
-### Step 6: Upgrading the Integration Test Suite (`tests/api/helpers.rs`)
-
-Our test suite becomes a gold-standard black-box harness:
-- Spins up a real Axum server on a random port.
-- Creates a dedicated, brand-new PostgreSQL database for **this exact test**.
-- Boots a dedicated `wiremock::MockServer` to intercept emails.
-- Exposes helper methods to send requests and inspect intercepted emails!
+Right now [`tests/health_check.rs`](../tests/health_check.rs) has its own `spawn_app`. As we add tests for `subscribe` and `confirm`, we extract a shared `TestApp` helper (e.g. `tests/api/helpers.rs`) that:
+- Boots a fresh PostgreSQL database for each test.
+- Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.base_url`.
+- Binds Axum to `127.0.0.1:0` and exposes `port`, `address`, `db_pool`, and `email_server`.
 
 ```rust
-// tests/api/helpers.rs
 pub struct TestApp {
     pub address: String,
     pub db_pool: PgPool,
     pub email_server: MockServer,
     pub port: u16,
 }
-
-impl TestApp {
-    pub async fn post_subscriptions(&self, body: String) -> reqwest::Response {
-        reqwest::Client::new()
-            .post(&format!("{}/subscriptions", &self.address))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
-            .await
-            .expect("Failed to execute request.")
-    }
-}
 ```
 
-Now our end-to-end confirmation test looks remarkably clean:
-```rust
-#[tokio::test]
-async fn subscribe_sends_a_confirmation_email_with_a_link() {
-    // Arrange
-    let app = spawn_app().await;
-    let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
+With `TestApp`, an end-to-end confirmation test reads like a specification:
+1. Mount a `Mock::given(path("/email")).and(method("POST"))` on `app.email_server`.
+2. Call `app.post_subscriptions(...)`.
+3. Extract the confirmation link from `app.email_server.received_requests()`.
+4. `reqwest::get(confirmation_link).await` and assert `200 OK`.
+5. Query `subscriptions` and assert `status == "confirmed"`.
 
-    Mock::given(path("/email"))
-        .and(method("POST"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&app.email_server)
-        .await;
-
-    // Act
-    app.post_subscriptions(body.into()).await;
-
-    // Assert: Check intercepted email body has confirmation link
-    let email_request = &app.email_server.received_requests().await.unwrap()[0];
-    let confirmation_links = app.get_confirmation_links(email_request);
-
-    // Follow confirmation link
-    let response = reqwest::get(confirmation_links.html).await.unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-}
-```
+**Key takeaway:** Every integration test gets its own isolated PostgreSQL database and its own `wiremock::MockServer`, so tests can run in parallel without interfering with each other.
 
 ---
 
-## 4. Dependencies for Chapter 7
+## 7.11 Dependencies for Chapter 7
+
+Move `reqwest` from `[dev-dependencies]` to `[dependencies]` in [`Cargo.toml`](../Cargo.toml) and add:
 
 ```toml
 [dependencies]
-rand = { version = "0.8", features = ["std_rng"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rand = "0.9"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
 wiremock = "0.6"
 serde_json = "1.0"
-linkify = "0.10" # Extracts URLs from email text/html
+linkify = "0.10"
+claims = "0.8"
+fake = "4"
 ```
 
 ---
 
 ## Summary
-In Chapter 7, Axum makes managing state and query parameters painless:
-1. **`AppState` struct**: holds all shared resources (`PgPool`, `EmailClient`, `base_url`).
-2. **`Query` extractor**: effortlessly parses query strings in `GET /subscriptions/confirm`.
-3. **`wiremock`**: provides deterministic, mockable HTTP testing for external services.
-4. **Complete Double Opt-in**: Our newsletter now securely validates subscriber consent before sending any newsletters!
+- **Incremental `EmailClient`**: Built with `reqwest::Client`, `SecretString` (`secrecy` 0.10), and tested in isolation with `wiremock`.
+- **`AppState` + `OpenApiRouter`**: Shares `PgPool`, `EmailClient`, and `base_url` across all Axum handlers while keeping `/docs` up to date.
+- **Double Opt-In**: `POST /subscriptions` creates a `pending_confirmation` subscriber + token and emails a link; `GET /subscriptions/confirm` verifies the token and marks the subscriber `confirmed`.
