@@ -302,3 +302,27 @@ If your project currently uses YAML configuration files and you want to migrate 
 5. **Update** all references from `configuration.database.url` to the struct fields from `config.toml`
 
 This migration gives you typed configuration with runtime secret injection—the modern Rust way.
+
+
+---
+
+## 5.11 What We Built in Practice (Our Own Way)
+
+Theory is clean; production is where every assumption gets tested. Here is the exact setup we ended up with for `mailsleter`, and the real-world pitfalls we solved along the way:
+
+1. **Single `config.toml` at the Project Root (No `configuration/` Directory):**
+   Instead of splitting into `base.toml`, `local.toml`, and `production.toml` with `APP_ENVIRONMENT`, we kept a single `config.toml` for local defaults (`127.0.0.1:8082`, `localhost:5432`) and `config.example.toml` committed to Git. `Dockerfile` copies `config.toml` directly to `/app/config.toml`.
+
+2. **Explicit `prefix_separator("_")` in `src/configuration.rs`:**
+   In `config` 0.15, calling `Environment::with_prefix("APP").separator("__")` without `.prefix_separator("_")` expects `APP__DB__HOST` instead of `APP_DB__HOST`. Adding `.prefix_separator("_")` ensures `APP_APP__HOST` and `APP_DB__HOST` map cleanly to `app.host` and `db.host`.
+
+3. **`.dockerignore` for Clean, Fast Builds:**
+   We excluded `.env` (never bake local secrets into images) and `.cargo/` (our local `.cargo/config.toml` uses `clang` + `mold`, which aren't installed in `rust:1.99-slim-bookworm` and would break `cargo chef cook`).
+
+4. **Docker Compose + Postgres 18:**
+   - Postgres 18+ stores data in a versioned subdirectory, so `compose.yml` mounts `postgres_data:/var/lib/postgresql` instead of `/var/lib/postgresql/data`.
+   - Host port mapping (`5452:5432`) only affects host access; inside the Compose network, `app` still connects to `postgres:5432` via `APP_DB__HOST=postgres` and `APP_DB__PORT=5432`.
+
+5. **Lean, Test-Only Forgejo CI:**
+   - `.forgejo/workflows/ci.yaml` runs `cargo test --locked` with `SQLX_OFFLINE=true` against a `postgres:18-alpine` service—skipping `cargo build --release` since CI only verifies tests.
+   - `APP_DB__*` and `DATABASE_URL` are injected directly via `env:`, eliminating `.env` and `sed` hacks.

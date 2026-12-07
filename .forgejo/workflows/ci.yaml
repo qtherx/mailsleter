@@ -8,7 +8,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  SQLX_OFFLINE: "true"
   DATABASE_URL: postgres://postgres:password@postgres:5432/mailsleter
   APP_DB__HOST: postgres
   APP_DB__USERNAME: postgres
@@ -48,3 +47,6 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked
+
+  # Deploy job to add soon...
+  # deploy:

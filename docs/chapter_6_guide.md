@@ -241,7 +241,7 @@ pub async fn insert_subscriber(
         INSERT INTO subscriptions (id, email, name, subscribed_at)
         VALUES ($1, $2, $3, $4)
         "#,
-        uuid::Uuid::new_v4(),
+        uuid::Uuid::now_v7(),
         new_subscriber.email.as_ref(),
         new_subscriber.name.as_ref(),
         chrono::Utc::now()
