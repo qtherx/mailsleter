@@ -355,3 +355,45 @@ In Chapter 6, we rebuilt the subscriber creation flow using Rust's type system:
 6. **Step 6** — Integration tests confirming rejection of invalid inputs
 
 The payoff: **Downstream code (the DB insert) can assume data is valid without re-checking.** The type system guarantees it. This is the essence of "Parse, Don't Validate."
+
+---
+
+## 6.11 Modernizing: Migrating from `chrono` to `time`
+
+`chrono` is marked unmaintained (`RUSTSEC-2026-0543`). Since `sqlx::query!` natively supports `time` for `TIMESTAMPTZ` compile-time checking, `time` is the cleanest drop-in replacement.
+
+### 1. Update `Cargo.toml`
+
+Replace `"chrono"` with `"time"` in `sqlx`'s `features` list, and replace `chrono` with `time`:
+
+```toml
+[dependencies]
+sqlx = { version = "0.9", features = [
+    # ...
+    "time",
+] }
+time = "0.3"
+```
+
+### 2. Update `src/routes/subscriptions.rs`
+
+Replace `chrono::Utc::now()` with `time::OffsetDateTime::now_utc()`:
+
+```rust
+// Before (chrono)
+use chrono::Utc;
+// ...
+Utc::now()
+
+// After (time)
+use time::OffsetDateTime;
+// ...
+OffsetDateTime::now_utc()
+```
+
+### 3. Verify
+
+```bash
+cargo test
+cargo audit
+```

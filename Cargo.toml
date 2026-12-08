@@ -14,10 +14,9 @@ sqlx = { version = "0.9", features = [
     "uuid",
     "macros",
     "migrate",
-    "chrono",
+    "time",
 ] }
 uuid = { version = "1", features = ["v7"] }
-chrono = { version = "0.4" }
 config = "0.15.27"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["trace", "request-id", "util"] }

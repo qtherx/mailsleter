@@ -1,8 +1,7 @@
 use crate::domain::NewSubscriber;
 use axum::{Form, extract::State, http::StatusCode, response::IntoResponse};
-use chrono::Utc;
 use serde::Deserialize;
-use sqlx::{self, PgPool};
+use sqlx::{self, PgPool, types::time};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -59,7 +58,7 @@ pub async fn insert_subscriber(
         Uuid::now_v7(),
         new_subscriber.email.as_ref(),
         new_subscriber.name.as_ref(),
-        Utc::now()
+        time::OffsetDateTime::now_utc()
     )
     .execute(pool)
     .await
