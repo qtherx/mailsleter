@@ -3,6 +3,7 @@
 This guide follows the gradual progression of **Chapter 7** in _Zero to Production in Rust_, adapted to our current **Axum 0.8 + `utoipa-axum` + `sqlx 0.9` + `secrecy 0.10`** stack.
 
 Instead of dumping the entire implementation at once, we will build it step by step:
+
 1. Configure email client settings in [`src/configuration.rs`](../src/configuration.rs).
 2. Build [`EmailClient`](../src/email_client.rs) incrementally and test it in isolation with `wiremock`.
 3. Introduce `AppState` in [`src/startup.rs`](../src/startup.rs) so `OpenApiRouter` shares `PgPool`, `EmailClient`, and `base_url`.
@@ -15,12 +16,12 @@ Instead of dumping the entire implementation at once, we will build it step by s
 
 ## 7.1 High-Level Concepts & Our Stack
 
-| Concept | `actix-web` (In the Book) | Our Stack (`axum` 0.8 + `utoipa-axum`) | Why This Matters |
-| :--- | :--- | :--- | :--- |
-| **Shared State** | `App::new().app_data(web::Data::new(...))` | `AppState` struct passed to `OpenApiRouter::with_state(state)` | Compile-time checked, strongly typed state shared across all handlers. |
-| **Secrets** | `secrecy::Secret<String>` (`secrecy` 0.8) | `secrecy::SecretString` (`secrecy` 0.10) | Our `Cargo.toml` uses `secrecy = "0.10"`, where `SecretString` is the standard type alias. |
-| **Query Parameters** | `web::Query<Parameters>` | `axum::extract::Query<Parameters>` | Deserializes `?subscription_token=...` directly into a typed struct. |
-| **OpenAPI Docs** | Manual or external | `#[utoipa::path(...)]` + `routes!(...)` | Every new endpoint (like `/subscriptions/confirm`) automatically appears in `/docs` (Scalar). |
+| Concept              | `actix-web` (In the Book)                  | Our Stack (`axum` 0.8 + `utoipa-axum`)                         | Why This Matters                                                                              |
+| :------------------- | :----------------------------------------- | :------------------------------------------------------------- | :-------------------------------------------------------------------------------------------- |
+| **Shared State**     | `App::new().app_data(web::Data::new(...))` | `AppState` struct passed to `OpenApiRouter::with_state(state)` | Compile-time checked, strongly typed state shared across all handlers.                        |
+| **Secrets**          | `secrecy::Secret<String>` (`secrecy` 0.8)  | `secrecy::SecretString` (`secrecy` 0.10)                       | Our `Cargo.toml` uses `secrecy = "0.10"`, where `SecretString` is the standard type alias.    |
+| **Query Parameters** | `web::Query<Parameters>`                   | `axum::extract::Query<Parameters>`                             | Deserializes `?subscription_token=...` directly into a typed struct.                          |
+| **OpenAPI Docs**     | Manual or external                         | `#[utoipa::path(...)]` + `routes!(...)`                        | Every new endpoint (like `/subscriptions/confirm`) automatically appears in `/docs` (Scalar). |
 
 ---
 
@@ -80,7 +81,7 @@ pub struct EmailClientSettings {
 }
 ```
 
-**Why start here?** Keeping configuration strongly typed lets `config` deserialize `config.yaml` / `APP__EMAIL_CLIENT__*` environment variables automatically.
+**Why start here?** Keeping configuration strongly typed lets `config` deserialize `config.toml` / `APP__EMAIL_CLIENT__*` environment variables automatically.
 
 ---
 
@@ -130,17 +131,16 @@ impl EmailClient {
 
 ### 2b. Adding `send_email`
 
-Next, define the JSON payload expected by the email provider (e.g. Postmark) and implement `send_email`:
+Next, define the JSON payload expected by the email provider and implement `send_email`. We'll adapt the request format for **SendGrid**—the modern standard for transactional email:
 
 ```rust
 #[derive(serde::Serialize)]
-#[serde(rename_all = "PascalCase")]
-struct SendEmailRequest<'a> {
-    from: &'a str,
-    to: &'a str,
-    subject: &'a str,
-    html_body: &'a str,
-    text_body: &'a str,
+struct SendEmailRequest {
+    from_email: String,
+    to_email: String,
+    subject: String,
+    html_content: String,
+    text_content: String,
 }
 
 impl EmailClient {
@@ -151,21 +151,18 @@ impl EmailClient {
         html_content: &str,
         text_content: &str,
     ) -> Result<(), reqwest::Error> {
-        let url = format!("{}/email", self.base_url);
+        let url = "https://api.sendgrid.com/v3/mail/send".to_string();
         let request_body = SendEmailRequest {
-            from: self.sender.as_ref(),
-            to: recipient.as_ref(),
-            subject,
-            html_body: html_content,
-            text_body: text_content,
+            from_email: self.sender.as_ref().to_string(),
+            to_email: recipient.as_ref().to_string(),
+            subject: subject.to_string(),
+            html_content: html_content.to_string(),
+            text_content: text_content.to_string(),
         };
 
         self.http_client
             .post(&url)
-            .header(
-                "X-Postmark-Server-Token",
-                self.authorization_token.expose_secret(),
-            )
+            .header("Authorization", format!("Bearer {}", self.authorization_token.expose_secret()))
             .json(&request_body)
             .send()
             .await?
@@ -178,7 +175,7 @@ impl EmailClient {
 
 Notice `.error_for_status()?`: `reqwest` does not treat `4xx`/`5xx` responses as `Err` by default, so we explicitly convert non-2xx responses into errors.
 
-**Key takeaway:** `SendEmailRequest` uses `#[serde(rename_all = "PascalCase")]` to match Postmark's JSON schema while keeping our Rust fields idiomatic `snake_case`.
+**Key takeaway:** Sending to SendGrid requires `Authorization: Bearer <token>` header and posting to `https://api.sendgrid.com/v3/mail/send`. The `SendEmailRequest` struct uses simple `snake_case` field names that `reqwest` serializes as JSON—no `#[serde(rename_all)]` needed since SendGrid's API accepts this field naming directly.
 
 ---
 
@@ -217,7 +214,7 @@ mod tests {
         let mock_server = MockServer::start().await;
         let client = email_client(mock_server.uri());
 
-        Mock::given(header_exists("X-Postmark-Server-Token"))
+        Mock::given(header("Authorization", format!("Bearer {}", SecretString::from("test-token".to_string()).expose_secret())))
             .and(header("Content-Type", "application/json"))
             .and(path("/email"))
             .and(method("POST"))
@@ -236,6 +233,7 @@ mod tests {
 ```
 
 Once that passes, add two more focused tests:
+
 1. `send_email_fails_if_the_server_returns_500` — respond with `ResponseTemplate::new(500)` and `assert_err!(outcome)`.
 2. `send_email_times_out_if_the_server_takes_too_long` — respond with `ResponseTemplate::new(200).set_delay(Duration::from_secs(180))` and `assert_err!(outcome)`.
 
@@ -285,6 +283,7 @@ Existing handlers that used `State(pool): State<PgPool>` will now use `State(sta
 ## 7.7 Step 5: Database Migration for Confirmation
 
 We need two schema changes:
+
 1. A `status` column on `subscriptions` (`pending_confirmation` -> `confirmed`).
 2. A `subscription_tokens` table mapping random tokens to `subscriber_id`.
 
@@ -310,6 +309,7 @@ CREATE TABLE subscription_tokens(
 ## 7.8 Step 6: Updating `subscribe` to Send Confirmation Emails
 
 In [`src/routes/subscriptions.rs`](../src/routes/subscriptions.rs), `subscribe` now performs three steps:
+
 1. Insert the subscriber with `status = 'pending_confirmation'`.
 2. Generate a 25-character alphanumeric token (`rand`) and store it in `subscription_tokens`.
 3. Send the confirmation email containing `{base_url}/subscriptions/confirm?subscription_token={token}`.
@@ -339,7 +339,7 @@ send_confirmation_email(
 .await?;
 ```
 
-*(In Chapter 8, we will wrap the two DB inserts in a SQL transaction so partial failures don't leave orphaned rows.)*
+_(In Chapter 8, we will wrap the two DB inserts in a SQL transaction so partial failures don't leave orphaned rows.)_
 
 ---
 
@@ -402,6 +402,7 @@ pub async fn confirm(
 ## 7.10 Step 8: Upgrading the Integration Tests (`TestApp`)
 
 Right now [`tests/health_check.rs`](../tests/health_check.rs) has its own `spawn_app`. As we add tests for `subscribe` and `confirm`, we extract a shared `TestApp` helper (e.g. `tests/api/helpers.rs`) that:
+
 - Boots a fresh PostgreSQL database for each test.
 - Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.base_url`.
 - Binds Axum to `127.0.0.1:0` and exposes `port`, `address`, `db_pool`, and `email_server`.
@@ -416,6 +417,7 @@ pub struct TestApp {
 ```
 
 With `TestApp`, an end-to-end confirmation test reads like a specification:
+
 1. Mount a `Mock::given(path("/email")).and(method("POST"))` on `app.email_server`.
 2. Call `app.post_subscriptions(...)`.
 3. Extract the confirmation link from `app.email_server.received_requests()`.
@@ -446,6 +448,7 @@ fake = "4"
 ---
 
 ## Summary
+
 - **Incremental `EmailClient`**: Built with `reqwest::Client`, `SecretString` (`secrecy` 0.10), and tested in isolation with `wiremock`.
 - **`AppState` + `OpenApiRouter`**: Shares `PgPool`, `EmailClient`, and `base_url` across all Axum handlers while keeping `/docs` up to date.
 - **Double Opt-In**: `POST /subscriptions` creates a `pending_confirmation` subscriber + token and emails a link; `GET /subscriptions/confirm` verifies the token and marks the subscriber `confirmed`.

@@ -10,3 +10,7 @@ port = 5432
 db_name = "mailsleter"
 
 [email_client]
+base_url = "https://smtp_server_address.com"
+sender_email = "test@gmail.com"
+auth_token = "supersecret"
+timeout_ms = 3000
