@@ -5,6 +5,7 @@ use serde::Deserialize;
 pub struct Settings {
     pub app: AppSettings,
     pub db: DBSettings,
+    pub email_client: EmailClientSettings,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +21,14 @@ pub struct DBSettings {
     pub port: u16,
     pub host: String,
     pub db_name: String,
+}
+
+#[derive(Deserialize)]
+pub struct EmailClientSettings {
+    pub base_url: String,
+    pub sender_email: String,
+    pub auth_token: secrecy::SecretString,
+    pub timeout_ms: u64,
 }
 
 impl DBSettings {

@@ -101,6 +101,8 @@ async fn get_confirmed_subscribers(
 }
 ```
 
+**Why `Vec<Result<ConfirmedSubscriber, anyhow::Error>>`?** If one row in the database has a corrupted email, we shouldn't crash the entire newsletter send for everyone else. Returning a `Result` per row lets the handler log a warning for bad rows and keep sending to valid subscribers.
+
 ---
 
 ### Step 3: Error Handling with `thiserror` & `IntoResponse`
@@ -201,6 +203,8 @@ pub async fn publish_newsletter(
     Ok(StatusCode::OK)
 }
 ```
+
+**Why send in a loop here?** This is intentionally the *naive* implementation: it proves the end-to-end flow works, while exposing the exact problems (timeouts, partial failures, no retries) that motivate Chapters 10 and 11.
 
 ---
 

@@ -72,6 +72,8 @@ pub fn error_chain_fmt(
 }
 ```
 
+**Why start here?** In Rust, `Display` is for end-users (short, clean) while `Debug` is for operators (full causal chain). Without `error_chain_fmt`, logs only show the top-level message (e.g., *"Failed to store subscriber"*) and hide the underlying Postgres or network root cause.
+
 ---
 
 ### Step 2: Defining Domain Errors with `thiserror`
@@ -100,6 +102,8 @@ impl std::fmt::Debug for SubscribeError {
     }
 }
 ```
+
+**Why `thiserror` + `anyhow::Error` together?** `ValidationError` is a caller-facing error we want to handle explicitly (return `400 Bad Request`), whereas `UnexpectedError` wraps any internal failure (`sqlx`, `reqwest`) via `#[from] anyhow::Error` so we don't leak internal details or bloat the enum with every possible error type.
 
 ---
 

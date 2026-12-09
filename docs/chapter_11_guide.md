@@ -76,6 +76,8 @@ impl AsRef<str> for IdempotencyKey {
 }
 ```
 
+**Why start with a newtype?** Just like `SubscriberName` in Chapter 6, `IdempotencyKey` enforces non-empty and max-length invariants at the boundary so database functions never have to re-validate raw strings.
+
 ---
 
 ### Step 2: Saving and Replaying Axum HTTP Responses
@@ -236,6 +238,8 @@ pub async fn publish_newsletter(
     Ok(response)
 }
 ```
+
+**Why enqueue inside the same SQL transaction?** If the server crashes between saving the newsletter issue and enqueueing delivery tasks, you'd have a saved issue that never gets sent. Putting both in one transaction guarantees all-or-nothing atomicity (the Transactional Outbox pattern).
 
 ---
 
