@@ -7,24 +7,26 @@ use serde::Serialize;
 pub struct EmailClient {
     http_client: Client,
     base_url: String,
-    sender: SubscriberEmail,
-    auth_token: SecretString,
+    sandbox_domain: String,
+    sender: String,
+    api_key: SecretString,
 }
 
 #[derive(Serialize)]
 struct SendEmailRequest {
-    from_email: String,
-    to_email: String,
+    from: String,
+    to: String,
     subject: String,
-    html_content: String,
-    text_content: String,
+    html: String,
+    text: String,
 }
 
 impl EmailClient {
     pub fn new(
         base_url: String,
-        sender: SubscriberEmail,
-        auth_token: SecretString,
+        api_key: SecretString,
+        sender: String,
+        sandbox_domain: String,
         timeout: std::time::Duration,
     ) -> Self {
         let http_client = Client::builder()
@@ -35,8 +37,9 @@ impl EmailClient {
         Self {
             http_client,
             base_url,
+            api_key,
             sender,
-            auth_token,
+            sandbox_domain,
         }
     }
 
@@ -47,22 +50,19 @@ impl EmailClient {
         html_content: &str,
         text_content: &str,
     ) -> Result<(), reqwest::Error> {
-        let url = "https://api.sendgrid.com/v3/mail/send".to_string();
+        let url = format!("{}/v3/{}/messages", self.base_url, self.sandbox_domain);
         let request_body = SendEmailRequest {
-            from_email: self.sender.as_ref().to_string(),
-            to_email: recipient.as_ref().to_string(),
+            from: self.sender.clone(),
+            to: recipient.as_ref().to_string(),
             subject: subject.to_string(),
-            html_content: html_content.to_string(),
-            text_content: text_content.to_string(),
+            html: html_content.to_string(),
+            text: text_content.to_string(),
         };
 
         self.http_client
             .post(&url)
-            .header(
-                "Authorization",
-                format!("Bearer {}", self.auth_token.expose_secret()),
-            )
-            .json(&request_body)
+            .basic_auth("api", Some(self.api_key.expose_secret()))
+            .form(&request_body)
             .send()
             .await?
             .error_for_status()?;

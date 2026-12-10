@@ -56,7 +56,7 @@ Before writing any HTTP client code, we need configuration for the email provide
 
 Add `EmailClientSettings` to [`src/configuration.rs`](../src/configuration.rs):
 
-```rust
+````rust
 // src/configuration.rs
 #[derive(Deserialize)]
 pub struct Settings {
@@ -74,12 +74,11 @@ pub struct AppSettings {
 
 #[derive(Deserialize)]
 pub struct EmailClientSettings {
-    pub base_url: String,
+    pub api_key: secrecy::SecretString,
     pub sender_email: String,
-    pub authorization_token: secrecy::SecretString,
+    pub sandbox_domain: String,
     pub timeout_milliseconds: u64,
 }
-```
 
 **Why start here?** Keeping configuration strongly typed lets `config` deserialize `config.toml` / `APP__EMAIL_CLIENT__*` environment variables automatically.
 
@@ -100,16 +99,16 @@ use secrecy::{ExposeSecret, SecretString};
 #[derive(Clone)]
 pub struct EmailClient {
     http_client: Client,
-    base_url: String,
+    sandbox_domain: String,
     sender: SubscriberEmail,
-    authorization_token: SecretString,
+    api_key: SecretString,
 }
 
 impl EmailClient {
     pub fn new(
-        base_url: String,
+        sandbox_domain: String,
         sender: SubscriberEmail,
-        authorization_token: SecretString,
+        api_key: SecretString,
         timeout: std::time::Duration,
     ) -> Self {
         let http_client = Client::builder()
@@ -119,28 +118,30 @@ impl EmailClient {
 
         Self {
             http_client,
-            base_url,
+            sandbox_domain,
             sender,
-            authorization_token,
+            api_key,
         }
     }
 }
-```
+````
 
 **Why `Arc` under the hood matters:** `reqwest::Client` manages a connection pool internally. Cloning `EmailClient` into every Axum handler or `AppState` reuses the same pool and TCP connections instead of opening new sockets per request.
 
 ### 2b. Adding `send_email`
 
-Next, define the JSON payload expected by the email provider and implement `send_email`. We'll adapt the request format for **SendGrid**—the modern standard for transactional email:
+Next, define the form payload expected by the email provider and implement `send_email`. We'll adapt the request format for **Mailgun**—a popular transactional email service:
 
 ```rust
+// Mailgun expects form-encoded fields, not JSON.
+// See: https://documentation.mailgun.com/en/latest/user_manual.html#sending-messages
 #[derive(serde::Serialize)]
 struct SendEmailRequest {
-    from_email: String,
-    to_email: String,
+    from: String,
+    to: String,
     subject: String,
-    html_content: String,
-    text_content: String,
+    html: String,
+    text: String,
 }
 
 impl EmailClient {
@@ -151,19 +152,19 @@ impl EmailClient {
         html_content: &str,
         text_content: &str,
     ) -> Result<(), reqwest::Error> {
-        let url = "https://api.sendgrid.com/v3/mail/send".to_string();
+        let url = format!("https://api.mailgun.net/v3/{}/messages", self.sandbox_domain);
         let request_body = SendEmailRequest {
-            from_email: self.sender.as_ref().to_string(),
-            to_email: recipient.as_ref().to_string(),
+            from: self.sender_email.clone(),
+            to: recipient.as_ref().to_string(),
             subject: subject.to_string(),
-            html_content: html_content.to_string(),
-            text_content: text_content.to_string(),
+            html: html_content.to_string(),
+            text: text_content.to_string(),
         };
 
         self.http_client
             .post(&url)
-            .header("Authorization", format!("Bearer {}", self.authorization_token.expose_secret()))
-            .json(&request_body)
+            .basic_auth("api", Some(self.api_key.expose_secret()))
+            .form(&request_body)
             .send()
             .await?
             .error_for_status()?;
@@ -175,7 +176,7 @@ impl EmailClient {
 
 Notice `.error_for_status()?`: `reqwest` does not treat `4xx`/`5xx` responses as `Err` by default, so we explicitly convert non-2xx responses into errors.
 
-**Key takeaway:** Sending to SendGrid requires `Authorization: Bearer <token>` header and posting to `https://api.sendgrid.com/v3/mail/send`. The `SendEmailRequest` struct uses simple `snake_case` field names that `reqwest` serializes as JSON—no `#[serde(rename_all)]` needed since SendGrid's API accepts this field naming directly.
+**Key takeaway:** Mailgun's API requires Basic auth with username `api` and the API key as the password, and expects form-encoded fields (`from`, `to`, `subject`, `text`) posted to `https://api.mailgun.net/v3/<sandbox_domain>/messages`.
 
 ---
 
@@ -200,11 +201,11 @@ mod tests {
         SubscriberEmail::parse(SafeEmail().fake()).unwrap()
     }
 
-    fn email_client(base_url: String) -> EmailClient {
+    fn email_client(sandbox_domain: String) -> EmailClient {
         EmailClient::new(
-            base_url,
+            sandbox_domain,
             email(),
-            SecretString::from("test-token".to_string()),
+            SecretString::from("test-api-key".to_string()),
             std::time::Duration::from_millis(200),
         )
     }
@@ -212,11 +213,11 @@ mod tests {
     #[tokio::test]
     async fn send_email_sends_the_expected_request() {
         let mock_server = MockServer::start().await;
-        let client = email_client(mock_server.uri());
+        let client = email_client(mock_server.uri().path());
 
-        Mock::given(header("Authorization", format!("Bearer {}", SecretString::from("test-token".to_string()).expose_secret())))
-            .and(header("Content-Type", "application/json"))
-            .and(path("/email"))
+        Mock::given(header_exists("Authorization"))
+            .and(header("Content-Type", "application/x-www-form-urlencoded"))
+            .and(path("/v3/default/messages"))
             .and(method("POST"))
             .respond_with(ResponseTemplate::new(200))
             .expect(1)
@@ -339,7 +340,7 @@ send_confirmation_email(
 .await?;
 ```
 
-_(In Chapter 8, we will wrap the two DB inserts in a SQL transaction so partial failures don't leave orphaned rows.)_
+\_(In Chapter 8, we will wrap the two DB inserts in a SQL transaction so partial failures don't leave orphaned rows.)
 
 ---
 
@@ -347,7 +348,7 @@ _(In Chapter 8, we will wrap the two DB inserts in a SQL transaction so partial 
 
 Create `src/routes/subscriptions_confirm.rs` and register it in `src/routes/mod.rs`. Because we use `utoipa-axum`, annotate it with `#[utoipa::path(...)]`:
 
-```rust
+````rust
 // src/routes/subscriptions_confirm.rs
 use crate::startup::AppState;
 use axum::{
@@ -393,7 +394,6 @@ pub async fn confirm(
         }
     }
 }
-```
 
 **Notice the separation of concerns:** `Query<Parameters>` handles extracting and deserializing `?subscription_token=...` before the handler even runs; if the token is missing, Axum automatically returns `400 Bad Request`.
 
@@ -404,7 +404,7 @@ pub async fn confirm(
 Right now [`tests/health_check.rs`](../tests/health_check.rs) has its own `spawn_app`. As we add tests for `subscribe` and `confirm`, we extract a shared `TestApp` helper (e.g. `tests/api/helpers.rs`) that:
 
 - Boots a fresh PostgreSQL database for each test.
-- Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.base_url`.
+- Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.sandbox_domain`.
 - Binds Axum to `127.0.0.1:0` and exposes `port`, `address`, `db_pool`, and `email_server`.
 
 ```rust
@@ -414,11 +414,11 @@ pub struct TestApp {
     pub email_server: MockServer,
     pub port: u16,
 }
-```
+````
 
 With `TestApp`, an end-to-end confirmation test reads like a specification:
 
-1. Mount a `Mock::given(path("/email")).and(method("POST"))` on `app.email_server`.
+1. Mount a `Mock::given(path("/v3/default/messages")).and(method("POST"))` on `app.email_server`.
 2. Call `app.post_subscriptions(...)`.
 3. Extract the confirmation link from `app.email_server.received_requests()`.
 4. `reqwest::get(confirmation_link).await` and assert `200 OK`.

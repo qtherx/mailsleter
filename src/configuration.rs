@@ -26,8 +26,9 @@ pub struct DBSettings {
 #[derive(Deserialize)]
 pub struct EmailClientSettings {
     pub base_url: String,
+    pub api_key: secrecy::SecretString,
     pub sender_email: String,
-    pub auth_token: secrecy::SecretString,
+    pub sandbox_domain: String,
     pub timeout_ms: u64,
 }
 
