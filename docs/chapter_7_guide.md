@@ -6,11 +6,11 @@ Instead of dumping the entire implementation at once, we will build it step by s
 
 1. Configure email client settings in [`src/configuration.rs`](../src/configuration.rs).
 2. Build [`EmailClient`](../src/email_client.rs) incrementally and test it in isolation with `wiremock`.
-3. Introduce `AppState` in [`src/startup.rs`](../src/startup.rs) so `OpenApiRouter` shares `PgPool`, `EmailClient`, and `base_url`.
-4. Add the database migration for `status` and `subscription_tokens`.
-5. Update `POST /subscriptions` to persist tokens and send confirmation emails.
-6. Implement `GET /subscriptions/confirm` with `Query` and `#[utoipa::path]`.
-7. Upgrade `tests/` into a reusable `TestApp` harness.
+3. Introduce `AppState` in [`src/startup.rs`](../src/startup.rs) and wire [`src/main.rs`](../src/main.rs) so `OpenApiRouter` shares `PgPool`, `EmailClient`, and `base_url`.
+4. Refactor `tests/` into `tests/api/` with a reusable `TestApp` harness so all existing tests compile and pass with `AppState`.
+5. Add the database migration for `status` and `subscription_tokens`.
+6. Update `POST /subscriptions` to persist tokens and send confirmation emails.
+7. Implement `GET /subscriptions/confirm` with `Query` and `#[utoipa::path]`, plus `tests/api/subscriptions_confirm.rs`.
 
 ---
 
@@ -92,7 +92,22 @@ impl EmailClientSettings {
 }
 ```
 
-**Why start here?** Keeping configuration strongly typed lets `config` deserialize `config.toml` / `APP__EMAIL_CLIENT__*` environment variables automatically.
+**Why start here?** Keeping configuration strongly typed lets `config` deserialize `config.toml` / `APP__EMAIL_CLIENT__*` environment variables automatically. Make sure `config.toml` includes `base_url` under `[app]` and `timeout_milliseconds` under `[email_client]`:
+
+```toml
+# config.toml
+[app]
+host = "127.0.0.1"
+port = 8080
+base_url = "http://127.0.0.1:8080"
+
+[email_client]
+base_url = "https://api.mailgun.net"
+api_key = "your-mailgun-api-key"
+sender_email = "your-sender@example.com"
+sandbox_domain = "your-sandbox-domain.mailgun.org"
+timeout_milliseconds = 3000
+```
 
 ---
 
@@ -289,6 +304,48 @@ pub fn app(state: AppState) -> Router {
         .merge(Scalar::with_url("/docs", api))
         .layer(middleware_stack)
 }
+
+pub fn run(
+    listener: TcpListener,
+    state: AppState,
+) -> Result<axum::serve::Serve<tokio::net::TcpListener, Router, Router>, std::io::Error> {
+    listener.set_nonblocking(true)?;
+    let tokio_listener = tokio::net::TcpListener::from_std(listener)?;
+    Ok(axum::serve(tokio_listener, app(state)))
+}
+```
+
+Then wire `EmailClient` and `AppState` in [`src/main.rs`](../src/main.rs) from `get_configuration()`:
+
+```rust
+// src/main.rs
+let config = get_configuration().expect("Failed to read configuration file");
+let pool = sqlx::PgPool::connect(config.db.connection_string().expose_secret())
+    .await
+    .expect("Failed to connect to postgres");
+
+let sender_email = config
+    .email_client
+    .sender()
+    .expect("Invalid sender email address");
+let timeout = config.email_client.timeout();
+let email_client = EmailClient::new(
+    config.email_client.base_url,
+    config.email_client.sandbox_domain,
+    sender_email,
+    config.email_client.api_key,
+    timeout,
+);
+
+let state = AppState {
+    db_pool: pool,
+    email_client,
+    base_url: config.app.base_url,
+};
+
+let address = format!("{}:{}", config.app.host, config.app.port);
+let listener = TcpListener::bind(address)?;
+run(listener, state)?.await?;
 ```
 
 Existing handlers that used `State(pool): State<PgPool>` will now use `State(state): State<AppState>` and access `state.db_pool`.
@@ -297,7 +354,32 @@ Existing handlers that used `State(pool): State<PgPool>` will now use `State(sta
 
 ---
 
-## 7.7 Step 5: Database Migration for Confirmation
+## 7.7 Step 5: Refactoring `tests/` into `tests/api/` (`TestApp`)
+
+Right now [`tests/health_check.rs`](../tests/health_check.rs) has its own `spawn_app` that passes `PgPool` to `run(...)`. Moving to `AppState` breaks it, so we refactor `tests/` into a shared `tests/api/` module now before adding new endpoints:
+
+- `tests/api/main.rs`: declares `mod helpers; mod health_check; mod subscriptions;` (and later `mod subscriptions_confirm;`).
+- `tests/api/helpers.rs`: defines `TestApp` and `spawn_app()`, which:
+  - Boots a fresh PostgreSQL database for each test.
+  - Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.base_url`.
+  - Binds Axum to `127.0.0.1:0` and exposes `port`, `address`, `db_pool`, and `email_server`.
+- `tests/api/health_check.rs` and `tests/api/subscriptions.rs`: reuse `crate::helpers::spawn_app()`.
+
+```rust
+// tests/api/helpers.rs
+pub struct TestApp {
+    pub address: String,
+    pub db_pool: PgPool,
+    pub email_server: MockServer,
+    pub port: u16,
+}
+```
+
+**Key takeaway:** Every integration test gets its own isolated PostgreSQL database and its own `wiremock::MockServer`, so tests can run in parallel without interfering with each other.
+
+---
+
+## 7.8 Step 6: Database Migration for Confirmation
 
 We need two schema changes:
 
@@ -323,7 +405,7 @@ CREATE TABLE subscription_tokens(
 
 ---
 
-## 7.8 Step 6: Updating `subscribe` to Send Confirmation Emails
+## 7.9 Step 7: Updating `subscribe` to Send Confirmation Emails
 
 In [`src/routes/subscriptions.rs`](../src/routes/subscriptions.rs), `subscribe` now performs three steps:
 
@@ -360,7 +442,7 @@ send_confirmation_email(
 
 ---
 
-## 7.9 Step 7: The Confirmation Endpoint (`GET /subscriptions/confirm`)
+## 7.10 Step 8: The Confirmation Endpoint (`GET /subscriptions/confirm`)
 
 Create `src/routes/subscriptions_confirm.rs` and register it in `src/routes/mod.rs`. Because we use `utoipa-axum`, annotate it with `#[utoipa::path(...)]`:
 
@@ -415,32 +497,13 @@ pub async fn confirm(
 
 ---
 
-## 7.10 Step 8: Upgrading the Integration Tests (`TestApp`)
-
-Right now [`tests/health_check.rs`](../tests/health_check.rs) has its own `spawn_app`. As we add tests for `subscribe` and `confirm`, we extract a shared `TestApp` helper (e.g. `tests/api/helpers.rs`) that:
-
-- Boots a fresh PostgreSQL database for each test.
-- Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.base_url`.
-- Binds Axum to `127.0.0.1:0` and exposes `port`, `address`, `db_pool`, and `email_server`.
-
-```rust
-pub struct TestApp {
-    pub address: String,
-    pub db_pool: PgPool,
-    pub email_server: MockServer,
-    pub port: u16,
-}
-````
-
-With `TestApp`, an end-to-end confirmation test reads like a specification:
+With `TestApp` from Step 5, an end-to-end confirmation test in `tests/api/subscriptions_confirm.rs` reads like a specification:
 
 1. Mount a `Mock::given(path("/v3/default/messages")).and(method("POST"))` on `app.email_server`.
 2. Call `app.post_subscriptions(...)`.
 3. Extract the confirmation link from `app.email_server.received_requests()`.
 4. `reqwest::get(confirmation_link).await` and assert `200 OK`.
 5. Query `subscriptions` and assert `status == "confirmed"`.
-
-**Key takeaway:** Every integration test gets its own isolated PostgreSQL database and its own `wiremock::MockServer`, so tests can run in parallel without interfering with each other.
 
 ---
 
@@ -468,3 +531,4 @@ fake = "4"
 - **Incremental `EmailClient`**: Built with `reqwest::Client`, `SecretString` (`secrecy` 0.10), and tested in isolation with `wiremock`.
 - **`AppState` + `OpenApiRouter`**: Shares `PgPool`, `EmailClient`, and `base_url` across all Axum handlers while keeping `/docs` up to date.
 - **Double Opt-In**: `POST /subscriptions` creates a `pending_confirmation` subscriber + token and emails a link; `GET /subscriptions/confirm` verifies the token and marks the subscriber `confirmed`.
+````

@@ -1,0 +1,81 @@
+use mailsleter::email_client::EmailClient;
+use secrecy::ExposeSecret;
+
+use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, postgres::PgConnectOptions};
+use std::net::TcpListener;
+use std::str::FromStr;
+use uuid::Uuid;
+use wiremock::MockServer;
+
+use mailsleter::configuration::get_configuration;
+
+#[allow(dead_code)]
+pub struct TestApp {
+    pub address: String,
+    pub db_pool: PgPool,
+    pub email_server: MockServer,
+    pub port: u16,
+}
+
+async fn configure_database(db_url: &str) -> PgPool {
+    let db_name = Uuid::now_v7().to_string();
+    let base_options = PgConnectOptions::from_str(db_url).expect("Invalid database URL");
+
+    // Create isolated database
+    let mut maintenance_conn =
+        PgConnection::connect_with(&base_options.clone().database("postgres"))
+            .await
+            .expect("Failed to connect to Postgres");
+    sqlx::query(AssertSqlSafe(format!(r#"CREATE DATABASE "{}";"#, db_name)))
+        .execute(&mut maintenance_conn)
+        .await
+        .expect("Failed to create test database");
+
+    // Connect to it and migrate
+    let pool = PgPool::connect_with(base_options.database(&db_name))
+        .await
+        .expect("Failed to connect to test database");
+    sqlx::migrate!()
+        .run(&pool)
+        .await
+        .expect("Failed to migrate test database");
+    pool
+}
+
+pub async fn spawn_app() -> TestApp {
+    let config = get_configuration().expect("Failed to read configuration");
+    let pool = configure_database(config.db.connection_string().expose_secret()).await;
+
+    let email_server = MockServer::start().await;
+    let sender_email = config
+        .email_client
+        .sender()
+        .expect("Invalid sender email address");
+    let timeout = config.email_client.timeout();
+    let email_client = EmailClient::new(
+        email_server.uri(),
+        config.email_client.api_key,
+        sender_email,
+        config.email_client.sandbox_domain,
+        timeout,
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind random port");
+    let port = listener.local_addr().unwrap().port();
+    let address = format!("http://127.0.0.1:{port}");
+
+    let state = mailsleter::startup::AppState {
+        db_pool: pool.clone(),
+        email_client,
+        base_url: address.clone(),
+    };
+    let server = mailsleter::startup::run(listener, state).expect("Failed to bind address");
+    tokio::spawn(server);
+
+    TestApp {
+        address,
+        db_pool: pool,
+        email_server,
+        port,
+    }
+}

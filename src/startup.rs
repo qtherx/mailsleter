@@ -12,7 +12,16 @@ use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use utoipa_scalar::{Scalar, Servable};
 
+use crate::email_client::EmailClient;
+
 static REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
+
+#[derive(Clone, Debug)]
+pub struct AppState {
+    pub db_pool: PgPool,
+    pub email_client: EmailClient,
+    pub base_url: String,
+}
 
 #[derive(OpenApi)]
 #[openapi(
@@ -28,7 +37,7 @@ static REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 )]
 struct ApiDoc;
 
-pub fn app(pool: PgPool) -> Router {
+pub fn app(state: AppState) -> Router {
     let middleware_stack = ServiceBuilder::new()
         .layer(SetRequestIdLayer::new(
             REQUEST_ID_HEADER.clone(),
@@ -57,7 +66,7 @@ pub fn app(pool: PgPool) -> Router {
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(crate::routes::health))
         .routes(routes!(crate::routes::subscribe))
-        .with_state(pool)
+        .with_state(state)
         .split_for_parts();
 
     router
@@ -67,15 +76,15 @@ pub fn app(pool: PgPool) -> Router {
 
 pub fn run(
     listener: TcpListener,
-    pool: PgPool,
+    state: AppState,
 ) -> Result<impl Future<Output = Result<(), std::io::Error>>, std::io::Error> {
     listener.set_nonblocking(true)?;
     let tokio_listener = tokio::net::TcpListener::from_std(listener)?;
-    let router = app(pool.clone());
+    let router = app(state.clone());
 
     Ok(async move {
         sqlx::migrate!()
-            .run(&pool)
+            .run(&state.db_pool)
             .await
             .expect("Failed to migrate the database");
         axum::serve(tokio_listener, router).await

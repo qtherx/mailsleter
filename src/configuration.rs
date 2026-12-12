@@ -12,6 +12,7 @@ pub struct Settings {
 pub struct AppSettings {
     pub host: String,
     pub port: u16,
+    pub base_url: String,
 }
 
 #[derive(Deserialize)]
