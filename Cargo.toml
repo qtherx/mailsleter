@@ -43,6 +43,7 @@ rand = "0.9"
 
 
 [dev-dependencies]
+wiremock = "0.6"
 claims = "0.8.0"
 fake = "5.1.0"
 quickcheck = "1.1.0"

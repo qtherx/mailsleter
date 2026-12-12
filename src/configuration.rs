@@ -45,6 +45,16 @@ impl DBSettings {
     }
 }
 
+impl EmailClientSettings {
+    pub fn sender(&self) -> Result<crate::domain::SubscriberEmail, String> {
+        crate::domain::SubscriberEmail::parse(self.sender_email.clone())
+    }
+
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.timeout_ms)
+    }
+}
+
 pub fn get_configuration() -> Result<Settings, config::ConfigError> {
     let settings = config::Config::builder()
         .add_source(config::File::with_name("config"))

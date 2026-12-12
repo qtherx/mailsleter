@@ -56,7 +56,7 @@ Before writing any HTTP client code, we need configuration for the email provide
 
 Add `EmailClientSettings` to [`src/configuration.rs`](../src/configuration.rs):
 
-````rust
+```rust
 // src/configuration.rs
 #[derive(Deserialize)]
 pub struct Settings {
@@ -74,11 +74,23 @@ pub struct AppSettings {
 
 #[derive(Deserialize)]
 pub struct EmailClientSettings {
+    pub base_url: String,
     pub api_key: secrecy::SecretString,
     pub sender_email: String,
     pub sandbox_domain: String,
     pub timeout_milliseconds: u64,
 }
+
+impl EmailClientSettings {
+    pub fn sender(&self) -> Result<crate::domain::SubscriberEmail, String> {
+        crate::domain::SubscriberEmail::parse(self.sender_email.clone())
+    }
+
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.timeout_milliseconds)
+    }
+}
+```
 
 **Why start here?** Keeping configuration strongly typed lets `config` deserialize `config.toml` / `APP__EMAIL_CLIENT__*` environment variables automatically.
 
@@ -99,6 +111,7 @@ use secrecy::{ExposeSecret, SecretString};
 #[derive(Clone)]
 pub struct EmailClient {
     http_client: Client,
+    base_url: String,
     sandbox_domain: String,
     sender: SubscriberEmail,
     api_key: SecretString,
@@ -106,6 +119,7 @@ pub struct EmailClient {
 
 impl EmailClient {
     pub fn new(
+        base_url: String,
         sandbox_domain: String,
         sender: SubscriberEmail,
         api_key: SecretString,
@@ -118,13 +132,14 @@ impl EmailClient {
 
         Self {
             http_client,
+            base_url,
             sandbox_domain,
             sender,
             api_key,
         }
     }
 }
-````
+```
 
 **Why `Arc` under the hood matters:** `reqwest::Client` manages a connection pool internally. Cloning `EmailClient` into every Axum handler or `AppState` reuses the same pool and TCP connections instead of opening new sockets per request.
 
@@ -152,9 +167,9 @@ impl EmailClient {
         html_content: &str,
         text_content: &str,
     ) -> Result<(), reqwest::Error> {
-        let url = format!("https://api.mailgun.net/v3/{}/messages", self.sandbox_domain);
+        let url = format!("{}/v3/{}/messages", self.base_url, self.sandbox_domain);
         let request_body = SendEmailRequest {
-            from: self.sender_email.clone(),
+            from: self.sender.as_ref().to_string(),
             to: recipient.as_ref().to_string(),
             subject: subject.to_string(),
             html: html_content.to_string(),
@@ -176,7 +191,7 @@ impl EmailClient {
 
 Notice `.error_for_status()?`: `reqwest` does not treat `4xx`/`5xx` responses as `Err` by default, so we explicitly convert non-2xx responses into errors.
 
-**Key takeaway:** Mailgun's API requires Basic auth with username `api` and the API key as the password, and expects form-encoded fields (`from`, `to`, `subject`, `text`) posted to `https://api.mailgun.net/v3/<sandbox_domain>/messages`.
+**Key takeaway:** Mailgun's API requires Basic auth with username `api` and the API key as the password, and expects form-encoded fields (`from`, `to`, `subject`, `html`, `text`) posted to `{base_url}/v3/<sandbox_domain>/messages` (e.g. `https://api.mailgun.net/v3/<sandbox_domain>/messages` in production, or `mock_server.uri()` in tests).
 
 ---
 
@@ -191,9 +206,9 @@ Start with a single happy-path test in `src/email_client.rs`:
 mod tests {
     use super::*;
     use claims::assert_ok;
+    use fake::Fake;
     use fake::faker::internet::en::SafeEmail;
     use fake::faker::lorem::en::{Paragraph, Sentence};
-    use fake::Fake;
     use wiremock::matchers::{header, header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -201,9 +216,10 @@ mod tests {
         SubscriberEmail::parse(SafeEmail().fake()).unwrap()
     }
 
-    fn email_client(sandbox_domain: String) -> EmailClient {
+    fn email_client(base_url: String) -> EmailClient {
         EmailClient::new(
-            sandbox_domain,
+            base_url,
+            "default".to_string(),
             email(),
             SecretString::from("test-api-key".to_string()),
             std::time::Duration::from_millis(200),
@@ -213,7 +229,7 @@ mod tests {
     #[tokio::test]
     async fn send_email_sends_the_expected_request() {
         let mock_server = MockServer::start().await;
-        let client = email_client(mock_server.uri().path());
+        let client = email_client(mock_server.uri());
 
         Mock::given(header_exists("Authorization"))
             .and(header("Content-Type", "application/x-www-form-urlencoded"))
@@ -404,7 +420,7 @@ pub async fn confirm(
 Right now [`tests/health_check.rs`](../tests/health_check.rs) has its own `spawn_app`. As we add tests for `subscribe` and `confirm`, we extract a shared `TestApp` helper (e.g. `tests/api/helpers.rs`) that:
 
 - Boots a fresh PostgreSQL database for each test.
-- Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.sandbox_domain`.
+- Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.base_url`.
 - Binds Axum to `127.0.0.1:0` and exposes `port`, `address`, `db_pool`, and `email_server`.
 
 ```rust
