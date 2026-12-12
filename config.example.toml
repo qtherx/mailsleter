@@ -8,3 +8,10 @@ password = "passwd"
 host = "localhost"
 port = 5432
 db_name = "mailsleter"
+
+[email_client]
+base_url = "https://api.mailgun.net"
+api_key = "apikey"
+sender_email = "test@gmail.com"
+sandbox_domain = "domain"
+timeout_ms = 3000

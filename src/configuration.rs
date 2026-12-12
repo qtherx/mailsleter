@@ -5,12 +5,14 @@ use serde::Deserialize;
 pub struct Settings {
     pub app: AppSettings,
     pub db: DBSettings,
+    pub email_client: EmailClientSettings,
 }
 
 #[derive(Deserialize)]
 pub struct AppSettings {
     pub host: String,
     pub port: u16,
+    pub base_url: String,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +22,15 @@ pub struct DBSettings {
     pub port: u16,
     pub host: String,
     pub db_name: String,
+}
+
+#[derive(Deserialize)]
+pub struct EmailClientSettings {
+    pub base_url: String,
+    pub api_key: secrecy::SecretString,
+    pub sender_email: String,
+    pub sandbox_domain: String,
+    pub timeout_ms: u64,
 }
 
 impl DBSettings {
@@ -32,6 +43,16 @@ impl DBSettings {
             self.port,
             self.db_name
         ))
+    }
+}
+
+impl EmailClientSettings {
+    pub fn sender(&self) -> Result<crate::domain::SubscriberEmail, String> {
+        crate::domain::SubscriberEmail::parse(self.sender_email.clone())
+    }
+
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.timeout_ms)
     }
 }
 

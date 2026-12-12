@@ -1,74 +1,20 @@
-use secrecy::ExposeSecret;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
 
-use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, postgres::PgConnectOptions};
-use std::net::TcpListener;
-use std::str::FromStr;
-use uuid::Uuid;
-
-use mailsleter::configuration::get_configuration;
-
-pub struct TestApp {
-    pub address: String,
-    pub db_pool: PgPool,
-}
-
-async fn configure_database(db_url: &str) -> PgPool {
-    let db_name = Uuid::now_v7().to_string();
-    let base_options = PgConnectOptions::from_str(db_url).expect("Invalid database URL");
-
-    // Create isolated database
-    let mut maintenance_conn =
-        PgConnection::connect_with(&base_options.clone().database("postgres"))
-            .await
-            .expect("Failed to connect to Postgres");
-    sqlx::query(AssertSqlSafe(format!(r#"CREATE DATABASE "{}";"#, db_name)))
-        .execute(&mut maintenance_conn)
-        .await
-        .expect("Failed to create test database");
-
-    // Connect to it and migrate
-    let pool = PgPool::connect_with(base_options.database(&db_name))
-        .await
-        .expect("Failed to connect to test database");
-    sqlx::migrate!()
-        .run(&pool)
-        .await
-        .expect("Failed to migrate test database");
-    pool
-}
-
-async fn spawn_app() -> TestApp {
-    let config = get_configuration().expect("Failed to read configuration");
-    let pool = configure_database(config.db.connection_string().expose_secret()).await;
-    let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind random port");
-    let port = listener.local_addr().unwrap().port();
-    let server = mailsleter::startup::run(listener, pool.clone()).expect("Failed to bind address");
-    tokio::spawn(server);
-    TestApp {
-        address: format!("http://127.0.0.1:{port}"),
-        db_pool: pool,
-    }
-}
-
-#[tokio::test]
-async fn health_check_works() {
-    let app = spawn_app().await;
-    let client = reqwest::Client::new();
-
-    let response = client
-        .get(format!("{}/health", app.address))
-        .send()
-        .await
-        .expect("Failed to execute request.");
-
-    assert!(response.status().is_success());
-    assert_eq!(Some(0), response.content_length());
-}
+use crate::helpers::spawn_app;
 
 #[tokio::test]
 async fn subscribe_returns_200_for_valid_form_data() {
     let app = spawn_app().await;
     let client = reqwest::Client::new();
+
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .mount(&app.email_server)
+    .await;
 
     let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
     let response = client
@@ -155,6 +101,14 @@ async fn subscribe_returns_200_for_valid_inputs() {
     let app = spawn_app().await;
     let client = reqwest::Client::new();
 
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .mount(&app.email_server)
+    .await;
+
     let response = client
         .post(format!("{}/subscriptions", app.address))
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -168,4 +122,42 @@ async fn subscribe_returns_200_for_valid_inputs() {
         response.status().as_u16(),
         "A valid subscription should return 200 OK."
     );
+}
+
+#[tokio::test]
+async fn subscribe_sends_a_confirmation_email_for_valid_data() {
+    let app = crate::helpers::spawn_app().await;
+    let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
+
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .expect(1)
+    .mount(&app.email_server)
+    .await;
+
+    let response = app.post_subscriptions(body.into()).await;
+    assert_eq!(200, response.status().as_u16());
+}
+
+#[tokio::test]
+async fn subscribe_sends_a_confirmation_email_with_a_link() {
+    let app = crate::helpers::spawn_app().await;
+    let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
+
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .mount(&app.email_server)
+    .await;
+
+    app.post_subscriptions(body.into()).await;
+
+    let email_request = &app.email_server.received_requests().await.unwrap()[0];
+    let confirmation_links = app.get_confirmation_links(email_request);
+    assert_eq!(confirmation_links.html, confirmation_links.plain_text);
 }

@@ -89,6 +89,8 @@ pub async fn compute_password_hash(password: Secret<String>) -> Result<Secret<St
 }
 ```
 
+**Why `spawn_blocking`?** Argon2 is intentionally CPU-intensive. Running it directly on an async Tokio worker thread would block all other concurrent HTTP requests on that thread. Offloading it to Tokio's blocking thread pool keeps the server responsive.
+
 ---
 
 ### Step 2: Session Management with `tower-sessions` & Redis
@@ -201,6 +203,8 @@ pub async fn reject_anonymous_users(
     }
 }
 ```
+
+**Why insert `UserId` into request extensions?** Instead of re-querying the session in every protected handler, the middleware validates the session once and attaches a typed `UserId` to the request. Downstream handlers can then extract it with compile-time safety.
 
 ---
 
