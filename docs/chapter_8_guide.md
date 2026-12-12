@@ -52,9 +52,30 @@ flowchart TD
 
 ## 4. Step-by-Step Implementation in Axum
 
-### Step 1: Writing an Error Root-Cause Formatter
+### Step 1: Reproduce & Test a Fatal Database Error (`tests/api/subscriptions.rs`)
 
-To ensure operators can see the entire causal chain of an error (e.g. *Failed to insert subscriber* -> *caused by: connection pool timed out* -> *caused by: socket connection refused*):
+Before changing any production code, add a test in [`tests/api/subscriptions.rs`](../tests/api/subscriptions.rs) that sabotages the database to trigger a `500 Internal Server Error`:
+
+```rust
+#[tokio::test]
+async fn subscribe_fails_if_there_is_a_fatal_database_error() {
+    let app = spawn_app().await;
+    let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
+
+    // Sabotage the database
+    sqlx::query!("ALTER TABLE subscription_tokens DROP COLUMN subscription_token;")
+        .execute(&app.db_pool)
+        .await
+        .unwrap();
+
+    let response = app.post_subscriptions(body.into()).await;
+    assert_eq!(response.status().as_u16(), 500);
+}
+```
+
+### Step 2: Writing an Error Root-Cause Formatter (`src/utils.rs`)
+
+Create `src/utils.rs` (and add `pub mod utils;` to [`src/lib.rs`](../src/lib.rs)) so operators can see the entire causal chain of an error (e.g. *Failed to store confirmation token* -> *caused by: column "subscription_token" does not exist*):
 
 ```rust
 // Helper function to print an error and all its underlying sources
@@ -76,7 +97,7 @@ pub fn error_chain_fmt(
 
 ---
 
-### Step 2: Defining Domain Errors with `thiserror`
+### Step 3: Defining Domain Errors with `thiserror` (`src/routes/subscriptions.rs`)
 
 Instead of creating a giant enum with every possible SQL and HTTP error, we design a focused error enum for the `/subscriptions` endpoint:
 
@@ -107,7 +128,7 @@ impl std::fmt::Debug for SubscribeError {
 
 ---
 
-### Step 3: Implementing `IntoResponse` for `SubscribeError` (Centralized Logging & Status Codes)
+### Step 4: Implementing `IntoResponse` for `SubscribeError` (Centralized Logging & Status Codes)
 
 This is where the magic happens in Axum. Instead of scattering `tracing::error!` everywhere, `IntoResponse` handles logging and converts the error into an HTTP response:
 
@@ -139,9 +160,11 @@ impl IntoResponse for SubscribeError {
 
 ---
 
-### Step 4: The Clean Axum Handler using `?` and `anyhow::Context`
+### Step 5: SQL Transactions + Clean Axum Handler (`src/routes/subscriptions.rs`)
 
-Now our handler code reads like clean, linear Python, but with 100% compile-time type safety:
+First, update `insert_subscriber` and `insert_token` in [`src/routes/subscriptions.rs`](../src/routes/subscriptions.rs) to accept `transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>` instead of `&PgPool` (in `sqlx 0.9`, pass `&mut **transaction` to `.fetch_one(...)` / `.execute(...)`). Wrapping both inserts in a transaction ensures a failure in `insert_token` rolls back `insert_subscriber` instead of leaving an orphaned `pending_confirmation` row.
+
+Now our handler code reads like clean, linear Python, with 100% compile-time type safety:
 
 ```rust
 use anyhow::Context;
@@ -178,7 +201,7 @@ pub async fn subscribe(
         .context("Failed to insert new subscriber in the database.")?;
 
     let subscription_token = generate_subscription_token();
-    store_token(&mut transaction, subscriber_id, &subscription_token)
+    insert_token(&mut transaction, subscriber_id, &subscription_token)
         .await
         .context("Failed to store confirmation token for subscriber.")?;
 
@@ -203,7 +226,7 @@ pub async fn subscribe(
 
 ---
 
-### Step 5: The Generic `AppError` Pattern for Rapid API Development
+### Step 6: The Generic `AppError` Pattern for `confirm` (`src/error.rs` & `src/routes/subscription_confirm.rs`)
 
 For auxiliary handlers where creating bespoke error enums like `SubscribeError` is overkill, modern Axum code often uses a general-purpose `AppError` wrapper around `anyhow::Error`:
 
