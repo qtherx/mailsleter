@@ -66,6 +66,7 @@ pub fn app(state: AppState) -> Router {
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(crate::routes::health))
         .routes(routes!(crate::routes::subscribe))
+        .routes(routes!(crate::routes::confirm))
         .with_state(state)
         .split_for_parts();
 

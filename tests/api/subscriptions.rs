@@ -1,9 +1,20 @@
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
+
 use crate::helpers::spawn_app;
 
 #[tokio::test]
 async fn subscribe_returns_200_for_valid_form_data() {
     let app = spawn_app().await;
     let client = reqwest::Client::new();
+
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .mount(&app.email_server)
+    .await;
 
     let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
     let response = client
@@ -90,6 +101,14 @@ async fn subscribe_returns_200_for_valid_inputs() {
     let app = spawn_app().await;
     let client = reqwest::Client::new();
 
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .mount(&app.email_server)
+    .await;
+
     let response = client
         .post(format!("{}/subscriptions", app.address))
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -103,4 +122,42 @@ async fn subscribe_returns_200_for_valid_inputs() {
         response.status().as_u16(),
         "A valid subscription should return 200 OK."
     );
+}
+
+#[tokio::test]
+async fn subscribe_sends_a_confirmation_email_for_valid_data() {
+    let app = crate::helpers::spawn_app().await;
+    let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
+
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .expect(1)
+    .mount(&app.email_server)
+    .await;
+
+    let response = app.post_subscriptions(body.into()).await;
+    assert_eq!(200, response.status().as_u16());
+}
+
+#[tokio::test]
+async fn subscribe_sends_a_confirmation_email_with_a_link() {
+    let app = crate::helpers::spawn_app().await;
+    let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
+
+    Mock::given(path(
+        "/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages",
+    ))
+    .and(method("POST"))
+    .respond_with(ResponseTemplate::new(200))
+    .mount(&app.email_server)
+    .await;
+
+    app.post_subscriptions(body.into()).await;
+
+    let email_request = &app.email_server.received_requests().await.unwrap()[0];
+    let confirmation_links = app.get_confirmation_links(email_request);
+    assert_eq!(confirmation_links.html, confirmation_links.plain_text);
 }

@@ -17,6 +17,11 @@ pub struct TestApp {
     pub port: u16,
 }
 
+pub struct ConfirmationLinks {
+    pub html: reqwest::Url,
+    pub plain_text: reqwest::Url,
+}
+
 async fn configure_database(db_url: &str) -> PgPool {
     let db_name = Uuid::now_v7().to_string();
     let base_options = PgConnectOptions::from_str(db_url).expect("Invalid database URL");
@@ -77,5 +82,40 @@ pub async fn spawn_app() -> TestApp {
         db_pool: pool,
         email_server,
         port,
+    }
+}
+
+impl TestApp {
+    pub async fn post_subscriptions(&self, body: String) -> reqwest::Response {
+        reqwest::Client::new()
+            .post(format!("{}/subscriptions", self.address))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await
+            .expect("Failed to execute reqwest.")
+    }
+
+    pub fn get_confirmation_links(&self, email_request: &wiremock::Request) -> ConfirmationLinks {
+        let body: std::collections::HashMap<String, String> =
+            serde_urlencoded::from_bytes(&email_request.body).unwrap();
+
+        let get_link = |s: &str| {
+            let links: Vec<_> = linkify::LinkFinder::new()
+                .links(s)
+                .filter(|l| *l.kind() == linkify::LinkKind::Url)
+                .collect();
+            assert_eq!(links.len(), 1);
+            let raw_link = links[0].as_str().to_owned();
+            let mut confirmation_link = reqwest::Url::parse(&raw_link).unwrap();
+            assert_eq!(confirmation_link.host_str().unwrap(), "127.0.0.1");
+            confirmation_link.set_port(Some(self.port)).unwrap();
+            confirmation_link
+        };
+
+        ConfirmationLinks {
+            html: get_link(&body["html"]),
+            plain_text: get_link(&body["text"]),
+        }
     }
 }
