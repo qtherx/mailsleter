@@ -1,12 +1,12 @@
+use anyhow::Context;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
-    response::IntoResponse,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::startup::AppState;
+use crate::{errors::AppError, startup::AppState};
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
 pub struct Params {
@@ -28,22 +28,18 @@ pub struct Params {
 pub async fn confirm(
     State(state): State<AppState>,
     Query(params): Query<Params>,
-) -> impl IntoResponse {
-    let id = match get_subscriber_id_from_token(&state.db_pool, &params.subscription_token).await {
-        Ok(id) => id,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR,
-    };
+) -> Result<StatusCode, AppError> {
+    let id = get_subscriber_id_from_token(&state.db_pool, &params.subscription_token)
+        .await
+        .context("Failed to get subscriber id from token")?;
 
     match id {
-        None => StatusCode::UNAUTHORIZED,
+        None => Ok(StatusCode::UNAUTHORIZED),
         Some(subscriber_id) => {
-            if confirm_subscriber(&state.db_pool, subscriber_id)
+            confirm_subscriber(&state.db_pool, subscriber_id)
                 .await
-                .is_err()
-            {
-                return StatusCode::INTERNAL_SERVER_ERROR;
-            }
-            StatusCode::OK
+                .context("Failed to confirm subscriber")?;
+            Ok(StatusCode::OK)
         }
     }
 }

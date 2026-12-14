@@ -1,8 +1,11 @@
-use crate::{domain::NewSubscriber, email_client::EmailClient, startup::AppState};
-use axum::{Form, extract::State, http::StatusCode, response::IntoResponse};
+use crate::{
+    domain::NewSubscriber, email_client::EmailClient, errors::SubscribeError, startup::AppState,
+};
+use anyhow::Context;
+use axum::{Form, extract::State, http::StatusCode};
 use rand::Rng;
 use serde::Deserialize;
-use sqlx::{self, PgPool, types::time};
+use sqlx::{self, Postgres, Transaction, types::time};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -34,39 +37,38 @@ pub struct FormData {
 pub async fn subscribe(
     State(state): State<AppState>,
     Form(form): Form<FormData>,
-) -> impl IntoResponse {
-    let new_subscriber: NewSubscriber = match form.try_into() {
-        Ok(subscriber) => subscriber,
-        Err(_) => return StatusCode::BAD_REQUEST,
-    };
+) -> Result<StatusCode, SubscribeError> {
+    let new_subscriber = form.try_into().map_err(SubscribeError::ValidationError)?;
 
-    let subscriber_id = match insert_subscriber(&state.db_pool, &new_subscriber).await {
-        Ok(id) => id,
-        Err(_) => return StatusCode::BAD_REQUEST,
-    };
+    let mut txn = state
+        .db_pool
+        .begin()
+        .await
+        .context("Failed to acquire a postgres conn from pool")?;
+
+    let subscriber_id = insert_subscriber(&mut txn, &new_subscriber)
+        .await
+        .context("Failed to insert new subscriber in db")?;
 
     let subscription_token = generate_subscription_token();
-
-    if insert_token(&state.db_pool, subscriber_id, &subscription_token)
+    insert_token(&mut txn, subscriber_id, &subscription_token)
         .await
-        .is_err()
-    {
-        return StatusCode::INTERNAL_SERVER_ERROR;
-    }
+        .context("Failed to store confirmation token for subscriber")?;
 
-    if send_confirmation_email(
+    txn.commit()
+        .await
+        .context("Failed to commit SQL transaction to store a new subscriber")?;
+
+    send_confirmation_email(
         &state.email_client,
         new_subscriber,
         &state.base_url,
         &subscription_token,
     )
     .await
-    .is_err()
-    {
-        return StatusCode::INTERNAL_SERVER_ERROR;
-    }
+    .context("Failed to send a confirmation email.")?;
 
-    StatusCode::OK
+    Ok(StatusCode::OK)
 }
 
 fn generate_subscription_token() -> String {
@@ -79,10 +81,10 @@ fn generate_subscription_token() -> String {
 
 #[tracing::instrument(
     name = "Saving new subscriber details in the database",
-    skip(new_subscriber, pool)
+    skip(new_subscriber, txn)
 )]
 pub async fn insert_subscriber(
-    pool: &PgPool,
+    txn: &mut Transaction<'_, Postgres>,
     new_subscriber: &NewSubscriber,
 ) -> Result<Uuid, sqlx::Error> {
     let record = sqlx::query!(
@@ -92,7 +94,7 @@ pub async fn insert_subscriber(
         new_subscriber.name.as_ref(),
         time::OffsetDateTime::now_utc()
     )
-    .fetch_one(pool)
+    .fetch_one(&mut **txn)
     .await
     .map_err(|e| {
         tracing::error!("Failed to execute query: {:?}", e);
@@ -101,9 +103,9 @@ pub async fn insert_subscriber(
     Ok(record.id)
 }
 
-#[tracing::instrument(name = "Saving new subscriber details in the database", skip(pool))]
+#[tracing::instrument(name = "Saving new subscriber details in the database", skip(txn))]
 pub async fn insert_token(
-    pool: &PgPool,
+    txn: &mut Transaction<'_, Postgres>,
     subscriber_id: Uuid,
     subscriber_token: &str,
 ) -> Result<(), sqlx::Error> {
@@ -112,7 +114,7 @@ pub async fn insert_token(
         subscriber_token,
         subscriber_id
     )
-    .execute(pool)
+    .execute(&mut **txn)
     .await
     .map_err(|e| {
         tracing::error!("Failed to execute query: {:?}", e);

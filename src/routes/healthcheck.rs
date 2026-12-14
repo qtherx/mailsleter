@@ -1,4 +1,6 @@
-use axum::{http::StatusCode, response::IntoResponse};
+use axum::http::StatusCode;
+
+use crate::errors::AppError;
 
 #[utoipa::path(
     get,
@@ -8,6 +10,6 @@ use axum::{http::StatusCode, response::IntoResponse};
         (status = 200, description = "Service is healthy")
     )
 )]
-pub async fn health() -> impl IntoResponse {
-    StatusCode::OK
+pub async fn health() -> Result<StatusCode, AppError> {
+    Ok(StatusCode::OK)
 }
