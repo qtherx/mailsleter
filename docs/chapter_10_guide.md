@@ -46,6 +46,22 @@ flowchart TD
 
 ## 3. Step-by-Step Implementation in Axum
 
+### Step 0: `users` Table Migration & `TestApp` Test User
+
+In *Zero to Production in Rust*, Chapter 10 starts by adding a `users` table migration (`sqlx migrate add create_users_table`):
+
+```sql
+CREATE TABLE users (
+   user_id uuid PRIMARY KEY,
+   username TEXT NOT NULL UNIQUE,
+   password_hash TEXT NOT NULL
+);
+```
+
+In [`tests/api/helpers.rs`](../tests/api/helpers.rs), add `test_user: TestUser` to `TestApp` and insert a test user (with an Argon2 PHC password hash) during `spawn_app()` so integration tests can log in or send Basic Auth headers.
+
+*(Note: The book first implements HTTP Basic Authentication on `POST /newsletters` via `basic_authentication` + `validate_credentials`, then transitions to the Session-based flow below.)*
+
 ### Step 1: Safe Password Hashing with Argon2 & `spawn_blocking`
 
 Argon2 is intentionally CPU- and memory-intensive to thwart brute-force attacks. **Never run Argon2 directly in an async function**, as it blocks the Tokio worker thread and stops other requests from being handled!
@@ -56,12 +72,12 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use secrecy::{ExposeSecret, Secret};
+use secrecy::{ExposeSecret, SecretString};
 
 #[tracing::instrument(name = "Verify password hash", skip(expected_password_hash, password_candidate))]
 pub async fn verify_password_hash(
-    expected_password_hash: Secret<String>,
-    password_candidate: Secret<String>,
+    expected_password_hash: SecretString,
+    password_candidate: SecretString,
 ) -> Result<(), anyhow::Error> {
     // Offload CPU-heavy computation to Tokio's dedicated blocking thread pool
     tokio::task::spawn_blocking(move || {
@@ -75,7 +91,7 @@ pub async fn verify_password_hash(
     .await?
 }
 
-pub async fn compute_password_hash(password: Secret<String>) -> Result<Secret<String>, anyhow::Error> {
+pub async fn compute_password_hash(password: SecretString) -> Result<SecretString, anyhow::Error> {
     tokio::task::spawn_blocking(move || {
         let salt = SaltString::generate(&mut OsRng);
         let password_hash = Argon2::default()
@@ -83,7 +99,7 @@ pub async fn compute_password_hash(password: Secret<String>) -> Result<Secret<St
             .map_err(|e| anyhow::anyhow!("Failed to hash password: {e}"))?
             .to_string();
 
-        Ok(Secret::new(password_hash))
+        Ok(SecretString::from(password_hash))
     })
     .await?
 }
@@ -129,14 +145,14 @@ use axum::{
     Form,
 };
 use tower_sessions::Session;
-use secrecy::Secret;
+use secrecy::SecretString;
 use crate::authentication::{validate_credentials, AuthError, Credentials};
 use crate::startup::AppState;
 
 #[derive(serde::Deserialize)]
 pub struct FormData {
     pub username: String,
-    pub password: Secret<String>,
+    pub password: SecretString,
 }
 
 pub async fn login(
@@ -208,7 +224,7 @@ pub async fn reject_anonymous_users(
 
 ---
 
-### Step 5: Composing Protected Admin Routes in `src/startup.rs`
+### Step 5: Composing Protected Admin Routes in `src/startup.rs` (`OpenApiRouter`)
 
 Axum allows scoping middleware to specific route trees effortlessly:
 

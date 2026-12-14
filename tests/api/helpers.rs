@@ -15,6 +15,38 @@ pub struct TestApp {
     pub db_pool: PgPool,
     pub email_server: MockServer,
     pub port: u16,
+    db_name: String,
+    db_url: String,
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        let db_name = self.db_name.clone();
+        let db_url = self.db_url.clone();
+        let pool = self.db_pool.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("Failed to create runtime for test DB cleanup");
+            rt.block_on(async move {
+                pool.close().await;
+                if let Ok(base_options) = PgConnectOptions::from_str(&db_url)
+                    && let Ok(mut conn) =
+                        PgConnection::connect_with(&base_options.database("postgres")).await
+                {
+                    let _ = sqlx::query(AssertSqlSafe(format!(
+                        r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE);"#,
+                        db_name
+                    )))
+                    .execute(&mut conn)
+                    .await;
+                }
+            });
+        })
+        .join()
+        .ok();
+    }
 }
 
 pub struct ConfirmationLinks {
@@ -22,7 +54,7 @@ pub struct ConfirmationLinks {
     pub plain_text: reqwest::Url,
 }
 
-async fn configure_database(db_url: &str) -> PgPool {
+async fn configure_database(db_url: &str) -> (PgPool, String) {
     let db_name = Uuid::now_v7().to_string();
     let base_options = PgConnectOptions::from_str(db_url).expect("Invalid database URL");
 
@@ -44,12 +76,13 @@ async fn configure_database(db_url: &str) -> PgPool {
         .run(&pool)
         .await
         .expect("Failed to migrate test database");
-    pool
+    (pool, db_name)
 }
 
 pub async fn spawn_app() -> TestApp {
     let config = get_configuration().expect("Failed to read configuration");
-    let pool = configure_database(config.db.connection_string().expose_secret()).await;
+    let db_url = config.db.connection_string().expose_secret().to_string();
+    let (pool, db_name) = configure_database(&db_url).await;
 
     let email_server = MockServer::start().await;
     let sender_email = config
@@ -82,6 +115,8 @@ pub async fn spawn_app() -> TestApp {
         db_pool: pool,
         email_server,
         port,
+        db_name,
+        db_url,
     }
 }
 

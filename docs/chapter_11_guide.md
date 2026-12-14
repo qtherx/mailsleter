@@ -45,6 +45,44 @@ flowchart TD
 
 ## 3. Step-by-Step Implementation in Axum
 
+### Step 0: Database Migrations (`idempotency`, `newsletter_issues`, `issue_delivery_queue`)
+
+Chapter 11 introduces three tables via `sqlx migrate add`:
+
+1. **`idempotency`**:
+   ```sql
+   CREATE TYPE header_pair AS (name TEXT, value BYTEA);
+
+   CREATE TABLE idempotency (
+      user_id uuid NOT NULL REFERENCES users(user_id),
+      idempotency_key TEXT NOT NULL,
+      response_status_code SMALLINT NOT NULL,
+      response_headers header_pair[] NOT NULL,
+      response_body BYTEA NOT NULL,
+      created_at timestamptz NOT NULL,
+      PRIMARY KEY(user_id, idempotency_key)
+   );
+   ```
+2. **`newsletter_issues`**:
+   ```sql
+   CREATE TABLE newsletter_issues (
+      newsletter_issue_id uuid NOT NULL,
+      title TEXT NOT NULL,
+      text_content TEXT NOT NULL,
+      html_content TEXT NOT NULL,
+      published_at TEXT NOT NULL,
+      PRIMARY KEY(newsletter_issue_id)
+   );
+   ```
+3. **`issue_delivery_queue`**:
+   ```sql
+   CREATE TABLE issue_delivery_queue (
+      newsletter_issue_id uuid NOT NULL REFERENCES newsletter_issues(newsletter_issue_id),
+      subscriber_email TEXT NOT NULL,
+      PRIMARY KEY(newsletter_issue_id, subscriber_email)
+   );
+   ```
+
 ### Step 1: Modeling the `IdempotencyKey` Type
 
 An idempotency key is a client-provided token (usually a UUID or high-entropy string) that uniquely identifies a business intent:
@@ -312,7 +350,9 @@ async fn try_execute_task(
 
 ---
 
-### Step 5: Spawning Background Workers on Server Startup
+### Step 5: Spawning Background Workers on Server Startup & `TestApp` Helper
+
+In [`tests/api/helpers.rs`](../tests/api/helpers.rs), add `dispatch_all_pending_emails(&self)` on `TestApp` (using `try_execute_task(&self.db_pool, &self.email_client)` in a loop until `ExecutionOutcome::EmptyQueue`) so integration tests can drain the delivery queue deterministically without sleeping.
 
 In `src/main.rs`, we spawn the background worker alongside our Axum server:
 
