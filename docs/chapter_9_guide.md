@@ -32,7 +32,7 @@ sequenceDiagram
     Axum->>DB: SELECT email FROM subscriptions WHERE status = 'confirmed'
     DB-->>Axum: List of confirmed subscriber emails
     loop For each confirmed subscriber
-        Axum->>Wiremock: POST /email (Send issue)
+        Axum->>Wiremock: POST /v3/{sandbox_domain}/messages (Send issue)
         Wiremock-->>Axum: 200 OK
     end
     Axum-->>Author: 200 OK
@@ -47,13 +47,13 @@ sequenceDiagram
 The newsletter endpoint expects a JSON payload:
 ```rust
 // src/routes/newsletters.rs
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct BodyData {
     pub title: String,
     pub content: Content,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Content {
     pub html: String,
     pub text: String,
@@ -123,7 +123,7 @@ pub enum PublishError {
 
 impl std::fmt::Debug for PublishError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::utils::error_chain_fmt(self, f)
+        crate::errors::error_chain_fmt(self, f)
     }
 }
 
@@ -208,21 +208,22 @@ pub async fn publish_newsletter(
 
 ---
 
-### Step 5: Registering the Route in Axum Router
+### Step 5: Registering the Route in `OpenApiRouter` (`src/startup.rs`)
+
+Add `(name = "newsletters", description = "Newsletter publishing endpoints")` to `ApiDoc`, and register `publish_newsletter` in `OpenApiRouter`:
 
 ```rust
 // src/startup.rs
-use axum::routing::post;
-
-pub fn app(state: AppState) -> Router {
-    Router::new()
-        .route("/health_check", get(health_check))
-        .route("/subscriptions", post(subscribe))
-        .route("/subscriptions/confirm", get(confirm))
-        .route("/newsletters", post(publish_newsletter)) // <-- New endpoint
-        .with_state(state)
-}
+let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+    .routes(routes!(crate::routes::health))
+    .routes(routes!(crate::routes::subscribe))
+    .routes(routes!(crate::routes::confirm))
+    .routes(routes!(crate::routes::publish_newsletter)) // <-- New endpoint
+    .with_state(state)
+    .split_for_parts();
 ```
+
+*(Also add `pub mod newsletters; pub use newsletters::*;` in `src/routes/mod.rs` and `#[utoipa::path(post, path = "/newsletters", tag = "newsletters", request_body = BodyData, responses((status = 200, description = "Newsletter published")))]` on `publish_newsletter`.)*
 
 ---
 
@@ -273,7 +274,7 @@ async fn newsletters_are_delivered_to_confirmed_subscribers() {
     let app = spawn_app().await;
     create_confirmed_subscriber(&app).await;
 
-    Mock::given(path("/email"))
+    Mock::given(path("/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages"))
         .and(method("POST"))
         .respond_with(ResponseTemplate::new(200))
         .expect(1)
@@ -294,7 +295,44 @@ async fn newsletters_are_delivered_to_confirmed_subscribers() {
     // Assert
     assert_eq!(response.status().as_u16(), 200);
 }
+
+async fn create_unconfirmed_subscriber(app: &TestApp) -> ConfirmationLinks {
+    let body = "name=le%20guin&email=ursula_le_guin%40gmail.com";
+
+    let _mock_guard = Mock::given(path("/v3/sandboxce61c09ed0db489e816a2cad7a19e3ab.mailgun.org/messages"))
+        .and(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .named("Create unconfirmed subscriber")
+        .expect(1)
+        .mount_as_scoped(&app.email_server)
+        .await;
+
+    app.post_subscriptions(body.into())
+        .await
+        .error_for_status()
+        .unwrap();
+
+    let email_request = &app
+        .email_server
+        .received_requests()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    app.get_confirmation_links(email_request)
+}
+
+async fn create_confirmed_subscriber(app: &TestApp) {
+    let confirmation_link = create_unconfirmed_subscriber(app).await;
+    reqwest::get(confirmation_link.html)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
 ```
+
+*(Also add `pub async fn post_publish_newsletter(&self, body: &serde_json::Value) -> reqwest::Response` to `TestApp` in `tests/api/helpers.rs` and `mod newsletter;` to `tests/api/main.rs`.)*
 
 ---
 

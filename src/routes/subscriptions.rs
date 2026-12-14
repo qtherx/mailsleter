@@ -88,7 +88,7 @@ pub async fn insert_subscriber(
     new_subscriber: &NewSubscriber,
 ) -> Result<Uuid, sqlx::Error> {
     let record = sqlx::query!(
-        r#"INSERT INTO subscriptions (id, email, name, subscribed_at) VALUES ($1, $2, $3, $4) RETURNING id"#,
+        r#"INSERT INTO subscriptions (id, email, name, status, subscribed_at) VALUES ($1, $2, $3, 'pending_confirmation', $4) RETURNING id"#,
         Uuid::now_v7(),
         new_subscriber.email.as_ref(),
         new_subscriber.name.as_ref(),

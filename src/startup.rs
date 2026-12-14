@@ -67,6 +67,7 @@ pub fn app(state: AppState) -> Router {
         .routes(routes!(crate::routes::health))
         .routes(routes!(crate::routes::subscribe))
         .routes(routes!(crate::routes::confirm))
+        .routes(routes!(crate::routes::publish_newsletter))
         .with_state(state)
         .split_for_parts();
 

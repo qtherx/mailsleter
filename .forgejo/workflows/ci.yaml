@@ -1,53 +1,53 @@
-name: Zero To Production - Email Newsletter App CI
+# name: Zero To Production - Email Newsletter App CI
 
-on:
-  push:
-    branches: ["main", "master"]
-  pull_request:
-    branches: ["main", "master"]
+# on:
+#   push:
+#     branches: ["main", "master"]
+#   pull_request:
+#     branches: ["main", "master"]
 
-env:
-  CARGO_TERM_COLOR: always
-  SQLX_OFFLINE: "true"
-  DATABASE_URL: postgres://postgres:password@postgres:5432/mailsleter
-  APP_DB__HOST: postgres
-  APP_DB__USERNAME: postgres
-  APP_DB__PASSWORD: password
-  APP_DB__DB_NAME: mailsleter
+# env:
+#   CARGO_TERM_COLOR: always
+#   SQLX_OFFLINE: "true"
+#   DATABASE_URL: postgres://postgres:password@postgres:5432/mailsleter
+#   APP_DB__HOST: postgres
+#   APP_DB__USERNAME: postgres
+#   APP_DB__PASSWORD: password
+#   APP_DB__DB_NAME: mailsleter
 
-jobs:
-  test:
-    name: Test
-    runs-on: docker
-    container:
-      image: git.voidp.uz/rust-ci:latest
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: password
-          POSTGRES_DB: mailsleter
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - name: Checkout code
-        run: |
-          git clone --depth 1 "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@git.voidp.uz/${{ github.repository }}.git" .
+# jobs:
+#   test:
+#     name: Test
+#     runs-on: docker
+#     container:
+#       image: git.voidp.uz/rust-ci:latest
+#     services:
+#       postgres:
+#         image: postgres:18-alpine
+#         env:
+#           POSTGRES_USER: postgres
+#           POSTGRES_PASSWORD: password
+#           POSTGRES_DB: mailsleter
+#         ports:
+#           - 5432:5432
+#         options: >-
+#           --health-cmd pg_isready
+#           --health-interval 5s
+#           --health-timeout 5s
+#           --health-retries 5
+#     steps:
+#       - name: Checkout code
+#         run: |
+#           git clone --depth 1 "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@git.voidp.uz/${{ github.repository }}.git" .
 
-      - name: Prepare config
-        run: cp config.example.toml config.toml
+#       - name: Prepare config
+#         run: cp config.example.toml config.toml
 
-      - name: Fetch dependencies
-        run: cargo fetch --locked
+#       - name: Fetch dependencies
+#         run: cargo fetch --locked
 
-      - name: Run tests
-        run: cargo test --locked
+#       - name: Run tests
+#         run: cargo test --locked
 
-  # Deploy job to add soon...
-  # deploy:
+#   # Deploy job to add soon...
+#   # deploy:

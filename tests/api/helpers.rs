@@ -96,6 +96,16 @@ impl TestApp {
             .expect("Failed to execute reqwest.")
     }
 
+    pub async fn post_publish_newsletter(&self, body: String) -> reqwest::Response {
+        reqwest::Client::new()
+            .post(format!("{}/newsletters", self.address))
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .expect("Failed to execute reqwest.")
+    }
+
     pub fn get_confirmation_links(&self, email_request: &wiremock::Request) -> ConfirmationLinks {
         let body: std::collections::HashMap<String, String> =
             serde_urlencoded::from_bytes(&email_request.body).unwrap();
