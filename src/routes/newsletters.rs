@@ -1,4 +1,6 @@
 use anyhow::Context;
+use base64::Engine;
+use secrecy::SecretString;
 use serde::Deserialize;
 use sqlx::PgPool;
 use utoipa::ToSchema;
@@ -6,7 +8,7 @@ use utoipa::ToSchema;
 use axum::{
     Json,
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 
@@ -14,6 +16,8 @@ use crate::{domain::SubscriberEmail, startup::AppState};
 
 #[derive(thiserror::Error)]
 pub enum PublishError {
+    #[error("Authentication failed")]
+    AuthError(#[source] anyhow::Error),
     #[error(transparent)]
     UnexpectedError(#[from] anyhow::Error),
 }
@@ -27,6 +31,14 @@ impl std::fmt::Debug for PublishError {
 impl IntoResponse for PublishError {
     fn into_response(self) -> Response {
         match self {
+            PublishError::AuthError(_) => {
+                tracing::warn!(error.cause_chain = ?self, "Authentication failed");
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, r#"Basic realm="publish""#)],
+                )
+                    .into_response()
+            }
             PublishError::UnexpectedError(ref _err) => {
                 tracing::error!(
                     error.cause_chain = ?self,
@@ -50,6 +62,47 @@ pub struct Content {
     pub text: String,
 }
 
+#[derive(Deserialize)]
+pub struct Credentials {
+    pub username: String,
+    pub password: SecretString,
+}
+
+#[allow(unused)]
+fn basic_auth(headers: &HeaderMap) -> Result<Credentials, anyhow::Error> {
+    let header_value = headers
+        .get("Authorization")
+        .context("The 'Authorization' header was missing")?
+        .to_str()
+        .context("The 'Authorization' header was not a valid UTF8 string.")?;
+
+    let base64encoded_segment = header_value
+        .strip_prefix("Basic ")
+        .context("The authorization scheme was not 'Basic'.")?;
+
+    let decoded_bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64encoded_segment)
+        .context("Failed to base64-decode 'Basic' credentials.")?;
+
+    let decoded_credentials = String::from_utf8(decoded_bytes)
+        .context("The decoded credential string is not valid UTF8.")?;
+
+    let mut credentials = decoded_credentials.splitn(2, ':');
+    let username = credentials
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("A username must be provided in 'Basic' auth."))?
+        .to_string();
+    let password = credentials
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("A password must be provided in 'Basic' auth."))?
+        .to_string();
+
+    Ok(Credentials {
+        username,
+        password: SecretString::from(password),
+    })
+}
+
 #[utoipa::path(
     post,
     path = "/newsletters",
@@ -69,6 +122,7 @@ pub async fn publish_newsletter(
     State(state): State<AppState>,
     Json(body): Json<BodyData>,
 ) -> Result<StatusCode, PublishError> {
+    // let creds = basic_auth(&headers);
     let subscribers = get_confirmed_subscribers(&state.db_pool)
         .await
         .context("Failed to get confirmed subscribers")?;

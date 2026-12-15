@@ -1,3 +1,4 @@
+use argon2::PasswordHasher;
 use mailsleter::email_client::EmailClient;
 use secrecy::ExposeSecret;
 
@@ -46,6 +47,43 @@ impl Drop for TestApp {
         })
         .join()
         .ok();
+    }
+}
+
+#[allow(unused)]
+pub struct TestUser {
+    pub user_id: Uuid,
+    pub username: String,
+    pub password: String,
+}
+
+impl TestUser {
+    #[allow(unused)]
+    pub fn generate() -> Self {
+        Self {
+            user_id: Uuid::now_v7(),
+            username: Uuid::now_v7().to_string(),
+            password: Uuid::now_v7().to_string(),
+        }
+    }
+
+    #[allow(unused)]
+    async fn store(&self, pool: &PgPool) {
+        let argon2 = argon2::Argon2::default();
+        let password_hash = argon2
+            .hash_password(self.password.as_bytes())
+            .unwrap()
+            .to_string();
+
+        sqlx::query!(
+            "INSERT INTO users (user_id, username, password_hash) VALUES ($1, $2, $3)",
+            self.user_id,
+            self.username,
+            password_hash,
+        )
+        .execute(pool)
+        .await
+        .expect("Failed to store test user.");
     }
 }
 

@@ -60,7 +60,49 @@ CREATE TABLE users (
 
 In [`tests/api/helpers.rs`](../tests/api/helpers.rs), add `test_user: TestUser` to `TestApp` and insert a test user (with an Argon2 PHC password hash) during `spawn_app()` so integration tests can log in or send Basic Auth headers.
 
-*(Note: The book first implements HTTP Basic Authentication on `POST /newsletters` via `basic_authentication` + `validate_credentials`, then transitions to the Session-based flow below.)*
+### Step 0b: `TestUser` (`tests/api/helpers.rs`) & HTTP Basic Authentication (`POST /newsletters`)
+
+Before moving to sessions, the book secures `POST /newsletters` with **HTTP Basic Authentication** and adds `TestUser` to `TestApp`:
+
+```rust
+// tests/api/helpers.rs
+pub struct TestUser {
+    pub user_id: Uuid,
+    pub username: String,
+    pub password: String,
+}
+
+impl TestUser {
+    pub fn generate() -> Self {
+        Self {
+            user_id: Uuid::now_v7(),
+            username: Uuid::now_v7().to_string(),
+            password: Uuid::now_v7().to_string(),
+        }
+    }
+
+    async fn store(&self, pool: &PgPool) {
+        let salt = argon2::password_hash::SaltString::generate(&mut argon2::password_hash::rand_core::OsRng);
+        let password_hash = argon2::Argon2::default()
+            .hash_password(self.password.as_bytes(), &salt)
+            .unwrap()
+            .to_string();
+        sqlx::query!(
+            "INSERT INTO users (user_id, username, password_hash) VALUES ($1, $2, $3)",
+            self.user_id,
+            self.username,
+            password_hash,
+        )
+        .execute(pool)
+        .await
+        .expect("Failed to store test user.");
+    }
+}
+```
+
+In `src/routes/newsletters.rs`, extract `headers: axum::http::HeaderMap`, parse `Authorization: Basic <base64>` into `Credentials { username, password: SecretString }`, and call `validate_credentials(credentials, &state.db_pool).await`:
+- On `PublishError::AuthError(_)`: return `401 Unauthorized` with header `WWW-Authenticate: Basic realm="publish"`.
+- Add integration tests in `tests/api/newsletter.rs`: `requests_missing_authorization_are_rejected`, `non_existing_user_is_rejected`, and `invalid_password_is_rejected`.
 
 ### Step 1: Safe Password Hashing with Argon2 & `spawn_blocking`
 
