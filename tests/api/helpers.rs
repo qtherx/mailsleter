@@ -16,33 +16,37 @@ pub struct TestApp {
     pub db_pool: PgPool,
     pub email_server: MockServer,
     pub port: u16,
+    pub test_user: TestUser,
     db_name: String,
     db_url: String,
+    server_handle: tokio::task::JoinHandle<Result<(), std::io::Error>>,
 }
 
 impl Drop for TestApp {
     fn drop(&mut self) {
+        self.server_handle.abort();
         let db_name = self.db_name.clone();
         let db_url = self.db_url.clone();
-        let pool = self.db_pool.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .expect("Failed to create runtime for test DB cleanup");
             rt.block_on(async move {
-                pool.close().await;
-                if let Ok(base_options) = PgConnectOptions::from_str(&db_url)
-                    && let Ok(mut conn) =
-                        PgConnection::connect_with(&base_options.database("postgres")).await
-                {
-                    let _ = sqlx::query(AssertSqlSafe(format!(
-                        r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE);"#,
-                        db_name
-                    )))
-                    .execute(&mut conn)
-                    .await;
-                }
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    if let Ok(base_options) = PgConnectOptions::from_str(&db_url)
+                        && let Ok(mut conn) =
+                            PgConnection::connect_with(&base_options.database("postgres")).await
+                    {
+                        let _ = sqlx::query(AssertSqlSafe(format!(
+                            r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE);"#,
+                            db_name
+                        )))
+                        .execute(&mut conn)
+                        .await;
+                    }
+                })
+                .await;
             });
         })
         .join()
@@ -50,7 +54,6 @@ impl Drop for TestApp {
     }
 }
 
-#[allow(unused)]
 pub struct TestUser {
     pub user_id: Uuid,
     pub username: String,
@@ -146,15 +149,20 @@ pub async fn spawn_app() -> TestApp {
         base_url: address.clone(),
     };
     let server = mailsleter::startup::run(listener, state).expect("Failed to bind address");
-    tokio::spawn(server);
+    let server_handle = tokio::spawn(server);
+
+    let test_user = TestUser::generate();
+    test_user.store(&pool).await;
 
     TestApp {
         address,
         db_pool: pool,
         email_server,
         port,
+        test_user,
         db_name,
         db_url,
+        server_handle,
     }
 }
 
@@ -172,6 +180,7 @@ impl TestApp {
     pub async fn post_publish_newsletter(&self, body: String) -> reqwest::Response {
         reqwest::Client::new()
             .post(format!("{}/newsletters", self.address))
+            .basic_auth(&self.test_user.username, Some(&self.test_user.password))
             .header("Content-Type", "application/json")
             .body(body)
             .send()

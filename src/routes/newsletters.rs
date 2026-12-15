@@ -1,5 +1,4 @@
 use anyhow::Context;
-use base64::Engine;
 use secrecy::SecretString;
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -12,7 +11,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{domain::SubscriberEmail, startup::AppState};
+use crate::{
+    auth::{
+        basic::{Credentials, basic_auth},
+        verify_password_hash,
+    },
+    domain::SubscriberEmail,
+    startup::AppState,
+};
 
 #[derive(thiserror::Error)]
 pub enum PublishError {
@@ -62,47 +68,6 @@ pub struct Content {
     pub text: String,
 }
 
-#[derive(Deserialize)]
-pub struct Credentials {
-    pub username: String,
-    pub password: SecretString,
-}
-
-#[allow(unused)]
-fn basic_auth(headers: &HeaderMap) -> Result<Credentials, anyhow::Error> {
-    let header_value = headers
-        .get("Authorization")
-        .context("The 'Authorization' header was missing")?
-        .to_str()
-        .context("The 'Authorization' header was not a valid UTF8 string.")?;
-
-    let base64encoded_segment = header_value
-        .strip_prefix("Basic ")
-        .context("The authorization scheme was not 'Basic'.")?;
-
-    let decoded_bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64encoded_segment)
-        .context("Failed to base64-decode 'Basic' credentials.")?;
-
-    let decoded_credentials = String::from_utf8(decoded_bytes)
-        .context("The decoded credential string is not valid UTF8.")?;
-
-    let mut credentials = decoded_credentials.splitn(2, ':');
-    let username = credentials
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("A username must be provided in 'Basic' auth."))?
-        .to_string();
-    let password = credentials
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("A password must be provided in 'Basic' auth."))?
-        .to_string();
-
-    Ok(Credentials {
-        username,
-        password: SecretString::from(password),
-    })
-}
-
 #[utoipa::path(
     post,
     path = "/newsletters",
@@ -115,14 +80,18 @@ fn basic_auth(headers: &HeaderMap) -> Result<Credentials, anyhow::Error> {
 )]
 #[tracing::instrument(
     name = "Publish a newsletter",
-    skip(state, body),
-    fields(newsletter_title = %body.title)
+    skip(state, headers, body),
+    fields(newsletter_title = %body.title, user_id = tracing::field::Empty)
 )]
 pub async fn publish_newsletter(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<BodyData>,
 ) -> Result<StatusCode, PublishError> {
-    // let creds = basic_auth(&headers);
+    let credentials = basic_auth(&headers).map_err(PublishError::AuthError)?;
+    let user_id = validate_credentials(credentials, &state.db_pool).await?;
+    tracing::Span::current().record("user_id", tracing::field::display(&user_id));
+
     let subscribers = get_confirmed_subscribers(&state.db_pool)
         .await
         .context("Failed to get confirmed subscribers")?;
@@ -186,4 +155,30 @@ async fn get_confirmed_subscribers(
         .collect();
 
     Ok(confirmed_subscribers)
+}
+
+#[tracing::instrument(name = "Validate credentials", skip(credentials, pool))]
+async fn validate_credentials(
+    credentials: Credentials,
+    pool: &PgPool,
+) -> Result<uuid::Uuid, PublishError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT user_id, password_hash
+        FROM users
+        WHERE username = $1
+        "#,
+        credentials.username,
+    )
+    .fetch_optional(pool)
+    .await
+    .context("Failed to perform a query to validate auth credentials.")?
+    .ok_or_else(|| PublishError::AuthError(anyhow::anyhow!("Unknown username.")))?;
+
+    let expected_password_hash = SecretString::from(row.password_hash);
+    verify_password_hash(expected_password_hash, credentials.password)
+        .await
+        .map_err(PublishError::AuthError)?;
+
+    Ok(row.user_id)
 }

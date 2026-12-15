@@ -82,9 +82,8 @@ impl TestUser {
     }
 
     async fn store(&self, pool: &PgPool) {
-        let salt = argon2::password_hash::SaltString::generate(&mut argon2::password_hash::rand_core::OsRng);
         let password_hash = argon2::Argon2::default()
-            .hash_password(self.password.as_bytes(), &salt)
+            .hash_password(self.password.as_bytes())
             .unwrap()
             .to_string();
         sqlx::query!(
@@ -111,7 +110,7 @@ Argon2 is intentionally CPU- and memory-intensive to thwart brute-force attacks.
 ```rust
 // src/authentication/password.rs
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{PasswordHash, PasswordVerifier},
     Argon2,
 };
 use secrecy::{ExposeSecret, SecretString};
@@ -129,19 +128,6 @@ pub async fn verify_password_hash(
         Argon2::default()
             .verify_password(password_candidate.expose_secret().as_bytes(), &expected_hash)
             .map_err(|e| anyhow::anyhow!("Password verification failed: {e}"))
-    })
-    .await?
-}
-
-pub async fn compute_password_hash(password: SecretString) -> Result<SecretString, anyhow::Error> {
-    tokio::task::spawn_blocking(move || {
-        let salt = SaltString::generate(&mut OsRng);
-        let password_hash = Argon2::default()
-            .hash_password(password.expose_secret().as_bytes(), &salt)
-            .map_err(|e| anyhow::anyhow!("Failed to hash password: {e}"))?
-            .to_string();
-
-        Ok(SecretString::from(password_hash))
     })
     .await?
 }
