@@ -7,8 +7,8 @@ use axum::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::auth::UserId;
-use crate::startup::AppState;
 
 #[derive(thiserror::Error, Debug)]
 pub enum AdminError {

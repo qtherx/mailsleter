@@ -10,35 +10,6 @@ pub struct Settings {
 }
 
 #[derive(Deserialize)]
-pub struct RedisSettings {
-    pub host: String,
-    pub port: u16,
-    pub username: Option<String>,
-    pub password: Option<secrecy::SecretString>,
-}
-
-impl RedisSettings {
-    pub fn connection_string(&self) -> secrecy::SecretString {
-        match (&self.username, &self.password) {
-            (Some(user), Some(pass)) => secrecy::SecretString::from(format!(
-                "redis://{}:{}@{}:{}",
-                user,
-                pass.expose_secret(),
-                self.host,
-                self.port
-            )),
-            (None, Some(pass)) => secrecy::SecretString::from(format!(
-                "redis://:{}@{}:{}",
-                pass.expose_secret(),
-                self.host,
-                self.port
-            )),
-            _ => secrecy::SecretString::from(format!("redis://{}:{}", self.host, self.port)),
-        }
-    }
-}
-
-#[derive(Deserialize)]
 pub struct AppSettings {
     pub host: String,
     pub port: u16,
@@ -61,6 +32,14 @@ pub struct EmailClientSettings {
     pub sender_email: String,
     pub sandbox_domain: String,
     pub timeout_ms: u64,
+}
+
+#[derive(Deserialize)]
+pub struct RedisSettings {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<secrecy::SecretString>,
 }
 
 impl DBSettings {
@@ -97,4 +76,25 @@ pub fn get_configuration() -> Result<Settings, config::ConfigError> {
         .build()?;
 
     settings.try_deserialize::<Settings>()
+}
+
+impl RedisSettings {
+    pub fn connection_string(&self) -> secrecy::SecretString {
+        match (&self.username, &self.password) {
+            (Some(user), Some(pass)) => secrecy::SecretString::from(format!(
+                "redis://{}:{}@{}:{}",
+                user,
+                pass.expose_secret(),
+                self.host,
+                self.port
+            )),
+            (None, Some(pass)) => secrecy::SecretString::from(format!(
+                "redis://:{}@{}:{}",
+                pass.expose_secret(),
+                self.host,
+                self.port
+            )),
+            _ => secrecy::SecretString::from(format!("redis://{}:{}", self.host, self.port)),
+        }
+    }
 }

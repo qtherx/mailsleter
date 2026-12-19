@@ -6,7 +6,7 @@ use axum::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{errors::AppError, startup::AppState};
+use crate::{AppState, errors::AppError};
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
 pub struct Params {

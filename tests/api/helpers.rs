@@ -140,16 +140,13 @@ pub async fn spawn_app() -> TestApp {
     let port = listener.local_addr().unwrap().port();
     let address = format!("http://127.0.0.1:{port}");
 
-    let state = mailsleter::startup::AppState {
+    let state = mailsleter::AppState {
         db_pool: pool.clone(),
         email_client,
         base_url: address.clone(),
+        redis_conn_str: config.redis.connection_string(),
     };
-    let session_layer =
-        mailsleter::startup::build_session_layer(config.redis.connection_string().expose_secret())
-            .await;
-    let server =
-        mailsleter::startup::run(listener, state, session_layer).expect("Failed to bind address");
+    let server = mailsleter::startup::run(listener, state).expect("Failed to bind address");
     let server_handle = tokio::spawn(server);
 
     let test_user = TestUser::generate();

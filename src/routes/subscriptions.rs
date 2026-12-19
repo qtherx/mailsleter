@@ -1,6 +1,4 @@
-use crate::{
-    domain::NewSubscriber, email_client::EmailClient, errors::SubscribeError, startup::AppState,
-};
+use crate::{AppState, domain::NewSubscriber, email_client::EmailClient, errors::SubscribeError};
 use anyhow::Context;
 use axum::{Form, extract::State, http::StatusCode};
 use rand::Rng;

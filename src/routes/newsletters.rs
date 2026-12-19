@@ -12,12 +12,12 @@ use axum::{
 };
 
 use crate::{
+    AppState,
     auth::{
         basic::{Credentials, basic_auth},
         verify_password_hash,
     },
     domain::SubscriberEmail,
-    startup::AppState,
 };
 
 #[derive(thiserror::Error)]

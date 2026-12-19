@@ -1,7 +1,7 @@
 use std::net::TcpListener;
 
-use axum::{Router, http::HeaderName, middleware::from_fn};
-use sqlx::PgPool;
+use axum::{Router, middleware::from_fn};
+use secrecy::ExposeSecret;
 use tower::ServiceBuilder;
 use tower_http::{
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
@@ -14,16 +14,7 @@ use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::email_client::EmailClient;
-
-static REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
-
-#[derive(Clone, Debug)]
-pub struct AppState {
-    pub db_pool: PgPool,
-    pub email_client: EmailClient,
-    pub base_url: String,
-}
+use crate::{AppState, REQUEST_ID_HEADER};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -91,6 +82,10 @@ pub fn app(state: AppState, session_layer: SessionManagerLayer<RedisStore<Client
 pub async fn build_session_layer(redis_uri: &str) -> SessionManagerLayer<RedisStore<Client>> {
     let config = Config::from_url(redis_uri).expect("Failed to parse Redis URL");
     let client = Client::new(config, None, None, None);
+
+    // client.connect() spawns a background Tokio task that owns and maintains the Redis connection
+    // client.wait_for_connect() pauses until that background task finishes the initial TCP handshake and auth
+    // so the app doesn't start serving requests before Redis is ready
     let _conn = client.connect();
     client
         .wait_for_connect()
@@ -108,13 +103,15 @@ pub async fn build_session_layer(redis_uri: &str) -> SessionManagerLayer<RedisSt
 pub fn run(
     listener: TcpListener,
     state: AppState,
-    session_layer: SessionManagerLayer<RedisStore<Client>>,
 ) -> Result<impl Future<Output = Result<(), std::io::Error>>, std::io::Error> {
     listener.set_nonblocking(true)?;
     let tokio_listener = tokio::net::TcpListener::from_std(listener)?;
-    let router = app(state.clone(), session_layer);
 
+    // We are returning Future from synchronous function run() which is being called in main.rs with .await
     Ok(async move {
+        let session_layer = build_session_layer(state.redis_conn_str.expose_secret()).await;
+        let router = app(state.clone(), session_layer);
+
         sqlx::migrate!()
             .run(&state.db_pool)
             .await

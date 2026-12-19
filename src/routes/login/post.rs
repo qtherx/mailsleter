@@ -7,8 +7,8 @@ use axum::{
 use secrecy::SecretString;
 use tower_sessions::Session;
 
+use crate::AppState;
 use crate::auth::{AuthError, Credentials, validate_credentials};
-use crate::startup::AppState;
 
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct LoginFormData {
