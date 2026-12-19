@@ -1,3 +1,4 @@
+use argon2::PasswordHasher;
 use mailsleter::email_client::EmailClient;
 use secrecy::ExposeSecret;
 
@@ -9,43 +10,80 @@ use wiremock::MockServer;
 
 use mailsleter::configuration::get_configuration;
 
-#[allow(dead_code)]
 pub struct TestApp {
     pub address: String,
     pub db_pool: PgPool,
     pub email_server: MockServer,
     pub port: u16,
+    pub test_user: TestUser,
     db_name: String,
     db_url: String,
+    server_handle: tokio::task::JoinHandle<Result<(), std::io::Error>>,
 }
 
 impl Drop for TestApp {
     fn drop(&mut self) {
+        self.server_handle.abort();
         let db_name = self.db_name.clone();
         let db_url = self.db_url.clone();
-        let pool = self.db_pool.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .expect("Failed to create runtime for test DB cleanup");
             rt.block_on(async move {
-                pool.close().await;
-                if let Ok(base_options) = PgConnectOptions::from_str(&db_url)
-                    && let Ok(mut conn) =
-                        PgConnection::connect_with(&base_options.database("postgres")).await
-                {
-                    let _ = sqlx::query(AssertSqlSafe(format!(
-                        r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE);"#,
-                        db_name
-                    )))
-                    .execute(&mut conn)
-                    .await;
-                }
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    if let Ok(base_options) = PgConnectOptions::from_str(&db_url)
+                        && let Ok(mut conn) =
+                            PgConnection::connect_with(&base_options.database("postgres")).await
+                    {
+                        let _ = sqlx::query(AssertSqlSafe(format!(
+                            r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE);"#,
+                            db_name
+                        )))
+                        .execute(&mut conn)
+                        .await;
+                    }
+                })
+                .await;
             });
         })
         .join()
         .ok();
+    }
+}
+
+pub struct TestUser {
+    pub user_id: Uuid,
+    pub username: String,
+    pub password: String,
+}
+
+impl TestUser {
+    pub fn generate() -> Self {
+        Self {
+            user_id: Uuid::now_v7(),
+            username: Uuid::now_v7().to_string(),
+            password: Uuid::now_v7().to_string(),
+        }
+    }
+
+    async fn store(&self, pool: &PgPool) {
+        let argon2 = argon2::Argon2::default();
+        let password_hash = argon2
+            .hash_password(self.password.as_bytes())
+            .expect("Failed to hash the password.")
+            .to_string();
+
+        sqlx::query!(
+            "INSERT INTO users (user_id, username, password_hash) VALUES ($1, $2, $3)",
+            self.user_id,
+            self.username,
+            password_hash,
+        )
+        .execute(pool)
+        .await
+        .expect("Failed to store test user.");
     }
 }
 
@@ -107,16 +145,25 @@ pub async fn spawn_app() -> TestApp {
         email_client,
         base_url: address.clone(),
     };
-    let server = mailsleter::startup::run(listener, state).expect("Failed to bind address");
-    tokio::spawn(server);
+    let session_layer =
+        mailsleter::startup::build_session_layer(config.redis.connection_string().expose_secret())
+            .await;
+    let server =
+        mailsleter::startup::run(listener, state, session_layer).expect("Failed to bind address");
+    let server_handle = tokio::spawn(server);
+
+    let test_user = TestUser::generate();
+    test_user.store(&pool).await;
 
     TestApp {
         address,
         db_pool: pool,
         email_server,
         port,
+        test_user,
         db_name,
         db_url,
+        server_handle,
     }
 }
 
@@ -134,6 +181,7 @@ impl TestApp {
     pub async fn post_publish_newsletter(&self, body: String) -> reqwest::Response {
         reqwest::Client::new()
             .post(format!("{}/newsletters", self.address))
+            .basic_auth(&self.test_user.username, Some(&self.test_user.password))
             .header("Content-Type", "application/json")
             .body(body)
             .send()

@@ -1,16 +1,18 @@
 use std::net::TcpListener;
 
-use axum::{Router, http::HeaderName};
+use axum::{Router, http::HeaderName, middleware::from_fn};
 use sqlx::PgPool;
 use tower::ServiceBuilder;
 use tower_http::{
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     trace::{DefaultOnResponse, TraceLayer},
 };
+use tower_sessions::{Expiry, SessionManagerLayer};
+use tower_sessions_redis_store::{RedisStore, fred::prelude::*};
 use tracing::Level;
 use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
-use utoipa_scalar::{Scalar, Servable};
+use utoipa_swagger_ui::SwaggerUi;
 
 use crate::email_client::EmailClient;
 
@@ -32,12 +34,14 @@ pub struct AppState {
     ),
     tags(
         (name = "health", description = "Health check endpoints"),
-        (name = "subscriptions", description = "Newsletter subscription endpoints")
+        (name = "subscriptions", description = "Newsletter subscription endpoints"),
+        (name = "auth", description = "Authentication endpoints"),
+        (name = "admin", description = "Protected admin endpoints")
     )
 )]
 struct ApiDoc;
 
-pub fn app(state: AppState) -> Router {
+pub fn app(state: AppState, session_layer: SessionManagerLayer<RedisStore<Client>>) -> Router {
     let middleware_stack = ServiceBuilder::new()
         .layer(SetRequestIdLayer::new(
             REQUEST_ID_HEADER.clone(),
@@ -63,26 +67,52 @@ pub fn app(state: AppState) -> Router {
         )
         .layer(PropagateRequestIdLayer::new(REQUEST_ID_HEADER.clone()));
 
+    let admin_routes = OpenApiRouter::new()
+        .routes(routes!(crate::routes::admin_dashboard))
+        .layer(from_fn(crate::auth::reject_anonymous_users))
+        .with_state(state.clone());
+
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(crate::routes::health))
         .routes(routes!(crate::routes::subscribe))
         .routes(routes!(crate::routes::confirm))
         .routes(routes!(crate::routes::publish_newsletter))
+        .routes(routes!(crate::routes::login))
+        .nest("/admin", admin_routes)
         .with_state(state)
         .split_for_parts();
 
     router
-        .merge(Scalar::with_url("/docs", api))
+        .layer(session_layer)
+        .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", api))
         .layer(middleware_stack)
+}
+
+pub async fn build_session_layer(redis_uri: &str) -> SessionManagerLayer<RedisStore<Client>> {
+    let config = Config::from_url(redis_uri).expect("Failed to parse Redis URL");
+    let client = Client::new(config, None, None, None);
+    let _conn = client.connect();
+    client
+        .wait_for_connect()
+        .await
+        .expect("Failed to connect to Redis");
+
+    let session_store = RedisStore::new(client);
+    SessionManagerLayer::new(session_store)
+        .with_secure(false) // true in production with HTTPS
+        .with_expiry(Expiry::OnInactivity(
+            tower_sessions::cookie::time::Duration::minutes(15),
+        ))
 }
 
 pub fn run(
     listener: TcpListener,
     state: AppState,
+    session_layer: SessionManagerLayer<RedisStore<Client>>,
 ) -> Result<impl Future<Output = Result<(), std::io::Error>>, std::io::Error> {
     listener.set_nonblocking(true)?;
     let tokio_listener = tokio::net::TcpListener::from_std(listener)?;
-    let router = app(state.clone());
+    let router = app(state.clone(), session_layer);
 
     Ok(async move {
         sqlx::migrate!()

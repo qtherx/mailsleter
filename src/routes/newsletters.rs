@@ -1,4 +1,5 @@
 use anyhow::Context;
+use secrecy::SecretString;
 use serde::Deserialize;
 use sqlx::PgPool;
 use utoipa::ToSchema;
@@ -6,14 +7,23 @@ use utoipa::ToSchema;
 use axum::{
     Json,
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 
-use crate::{domain::SubscriberEmail, startup::AppState};
+use crate::{
+    auth::{
+        basic::{Credentials, basic_auth},
+        verify_password_hash,
+    },
+    domain::SubscriberEmail,
+    startup::AppState,
+};
 
 #[derive(thiserror::Error)]
 pub enum PublishError {
+    #[error("Authentication failed")]
+    AuthError(#[source] anyhow::Error),
     #[error(transparent)]
     UnexpectedError(#[from] anyhow::Error),
 }
@@ -27,6 +37,14 @@ impl std::fmt::Debug for PublishError {
 impl IntoResponse for PublishError {
     fn into_response(self) -> Response {
         match self {
+            PublishError::AuthError(_) => {
+                tracing::warn!(error.cause_chain = ?self, "Authentication failed");
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, r#"Basic realm="publish""#)],
+                )
+                    .into_response()
+            }
             PublishError::UnexpectedError(ref _err) => {
                 tracing::error!(
                     error.cause_chain = ?self,
@@ -62,13 +80,18 @@ pub struct Content {
 )]
 #[tracing::instrument(
     name = "Publish a newsletter",
-    skip(state, body),
-    fields(newsletter_title = %body.title)
+    skip(state, headers, body),
+    fields(newsletter_title = %body.title, user_id = tracing::field::Empty)
 )]
 pub async fn publish_newsletter(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<BodyData>,
 ) -> Result<StatusCode, PublishError> {
+    let credentials = basic_auth(&headers).map_err(PublishError::AuthError)?;
+    let user_id = validate_credentials(credentials, &state.db_pool).await?;
+    tracing::Span::current().record("user_id", tracing::field::display(&user_id));
+
     let subscribers = get_confirmed_subscribers(&state.db_pool)
         .await
         .context("Failed to get confirmed subscribers")?;
@@ -132,4 +155,30 @@ async fn get_confirmed_subscribers(
         .collect();
 
     Ok(confirmed_subscribers)
+}
+
+#[tracing::instrument(name = "Validate credentials", skip(credentials, pool))]
+async fn validate_credentials(
+    credentials: Credentials,
+    pool: &PgPool,
+) -> Result<uuid::Uuid, PublishError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT user_id, password_hash
+        FROM users
+        WHERE username = $1
+        "#,
+        credentials.username,
+    )
+    .fetch_optional(pool)
+    .await
+    .context("Failed to perform a query to validate auth credentials.")?
+    .ok_or_else(|| PublishError::AuthError(anyhow::anyhow!("Unknown username.")))?;
+
+    let expected_password_hash = SecretString::from(row.password_hash);
+    verify_password_hash(expected_password_hash, credentials.password)
+        .await
+        .map_err(PublishError::AuthError)?;
+
+    Ok(row.user_id)
 }
