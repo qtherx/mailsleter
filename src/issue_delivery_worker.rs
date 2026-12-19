@@ -82,7 +82,7 @@ pub async fn try_execute_task(
 async fn dequeue_task(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<Option<(Uuid, String)>, sqlx::Error> {
-    let row: Option<(Uuid, String)> = sqlx::query_as(
+    let row = sqlx::query!(
         r#"
         SELECT newsletter_issue_id, subscriber_email
         FROM issue_delivery_queue
@@ -94,7 +94,7 @@ async fn dequeue_task(
     .fetch_optional(&mut **transaction)
     .await?;
 
-    Ok(row)
+    Ok(row.map(|r| (r.newsletter_issue_id, r.subscriber_email)))
 }
 
 #[tracing::instrument(skip_all)]
@@ -103,16 +103,16 @@ async fn delete_task(
     issue_id: Uuid,
     email: &str,
 ) -> Result<(), sqlx::Error> {
-    let query = sqlx::query(
+    let query = sqlx::query!(
         r#"
         DELETE FROM issue_delivery_queue
         WHERE
             newsletter_issue_id = $1 AND
             subscriber_email = $2
         "#,
-    )
-    .bind(issue_id)
-    .bind(email);
+        issue_id,
+        email
+    );
 
     transaction.execute(query).await?;
     Ok(())
@@ -120,20 +120,15 @@ async fn delete_task(
 
 #[tracing::instrument(skip_all)]
 async fn get_issue(pool: &PgPool, issue_id: Uuid) -> Result<NewsletterIssue, sqlx::Error> {
-    let (title, text_content, html_content): (String, String, String) = sqlx::query_as(
+    sqlx::query_as!(
+        NewsletterIssue,
         r#"
         SELECT title, text_content, html_content
         FROM newsletter_issues
         WHERE newsletter_issue_id = $1
         "#,
+        issue_id
     )
-    .bind(issue_id)
     .fetch_one(pool)
-    .await?;
-
-    Ok(NewsletterIssue {
-        title,
-        text_content,
-        html_content,
-    })
+    .await
 }

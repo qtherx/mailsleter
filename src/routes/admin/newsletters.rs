@@ -1,9 +1,10 @@
 use axum::{
     Form,
     extract::{Extension, State},
-    response::{IntoResponse, Redirect},
+    response::{Html, IntoResponse, Redirect},
 };
 use sqlx::{Executor, Postgres, Transaction};
+use tower_sessions::Session;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -27,7 +28,7 @@ async fn insert_newsletter_issue(
     html_content: &str,
 ) -> Result<Uuid, sqlx::Error> {
     let newsletter_issue_id = Uuid::now_v7();
-    let query = sqlx::query(
+    let query = sqlx::query!(
         r#"
         INSERT INTO newsletter_issues (
             newsletter_issue_id,
@@ -38,11 +39,11 @@ async fn insert_newsletter_issue(
         )
         VALUES ($1, $2, $3, $4, now())
         "#,
-    )
-    .bind(newsletter_issue_id)
-    .bind(title)
-    .bind(text_content)
-    .bind(html_content);
+        newsletter_issue_id,
+        title,
+        text_content,
+        html_content
+    );
 
     transaction.execute(query).await?;
     Ok(newsletter_issue_id)
@@ -53,7 +54,7 @@ async fn enqueue_delivery_tasks(
     transaction: &mut Transaction<'_, Postgres>,
     newsletter_issue_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    let query = sqlx::query(
+    let query = sqlx::query!(
         r#"
         INSERT INTO issue_delivery_queue (
             newsletter_issue_id,
@@ -63,11 +64,50 @@ async fn enqueue_delivery_tasks(
         FROM subscriptions
         WHERE status = 'confirmed'
         "#,
-    )
-    .bind(newsletter_issue_id);
+        newsletter_issue_id
+    );
 
     transaction.execute(query).await?;
     Ok(())
+}
+
+#[utoipa::path(
+    get,
+    path = "/newsletters",
+    tag = "admin",
+    responses(
+        (status = 200, description = "Newsletter publish HTML form", content_type = "text/html"),
+        (status = 500, description = "Internal server error")
+    )
+)]
+pub async fn admin_publish_newsletter_form(session: Session) -> Result<Html<String>, AdminError> {
+    let msg_html = match session
+        .remove::<String>("flash")
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?
+    {
+        Some(msg) => format!("<p><i>{msg}</i></p>"),
+        None => String::new(),
+    };
+    let idempotency_key = Uuid::now_v7();
+
+    Ok(Html(format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head><title>Publish Newsletter Issue</title></head>
+<body>
+    {msg_html}
+    <form action="/admin/newsletters" method="post">
+        <label>Title <input type="text" name="title" placeholder="Enter the issue title"></label><br>
+        <label>Plain text content <textarea name="text_content" placeholder="Enter the content in plain text"></textarea></label><br>
+        <label>HTML content <textarea name="html_content" placeholder="Enter the content in HTML"></textarea></label><br>
+        <input type="hidden" name="idempotency_key" value="{idempotency_key}">
+        <button type="submit">Publish</button>
+    </form>
+    <p><a href="/admin/dashboard">&lt;- Back</a></p>
+</body>
+</html>"#
+    )))
 }
 
 #[utoipa::path(

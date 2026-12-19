@@ -27,7 +27,7 @@ pub async fn try_processing(
 ) -> Result<NextAction, anyhow::Error> {
     let mut transaction = pool.begin().await?;
 
-    let query = sqlx::query(
+    let query = sqlx::query!(
         r#"
         INSERT INTO idempotency (
             user_id,
@@ -37,9 +37,9 @@ pub async fn try_processing(
         VALUES ($1, $2, now())
         ON CONFLICT (user_id, idempotency_key) DO NOTHING
         "#,
-    )
-    .bind(user_id)
-    .bind(idempotency_key.as_ref());
+        user_id,
+        idempotency_key.as_ref()
+    );
 
     let n_inserted_rows = transaction.execute(query).await?.rows_affected();
 
@@ -58,32 +58,32 @@ pub async fn get_saved_response(
     idempotency_key: &IdempotencyKey,
     user_id: Uuid,
 ) -> Result<Option<Response>, anyhow::Error> {
-    let saved_response: Option<(i16, Vec<HeaderPairRecord>, Vec<u8>)> = sqlx::query_as(
+    let saved_response = sqlx::query!(
         r#"
         SELECT
-            response_status_code,
-            response_headers,
-            response_body
+            response_status_code as "response_status_code!",
+            response_headers as "response_headers!: Vec<HeaderPairRecord>",
+            response_body as "response_body!"
         FROM idempotency
         WHERE
             user_id = $1 AND
             idempotency_key = $2
         "#,
+        user_id,
+        idempotency_key.as_ref()
     )
-    .bind(user_id)
-    .bind(idempotency_key.as_ref())
     .fetch_optional(pool)
     .await?;
 
-    if let Some((status_code, headers, body)) = saved_response {
-        let status_code = StatusCode::from_u16(status_code.try_into()?)?;
+    if let Some(r) = saved_response {
+        let status_code = StatusCode::from_u16(r.response_status_code.try_into()?)?;
         let mut response = Response::builder().status(status_code);
-        for HeaderPairRecord { name, value } in headers {
+        for HeaderPairRecord { name, value } in r.response_headers {
             let name = HeaderName::from_bytes(name.as_bytes())?;
             let value = HeaderValue::from_bytes(&value)?;
             response = response.header(name, value);
         }
-        Ok(Some(response.body(body.into())?))
+        Ok(Some(response.body(r.response_body.into())?))
     } else {
         Ok(None)
     }
@@ -108,7 +108,7 @@ pub async fn save_response(
         })
         .collect();
 
-    sqlx::query(
+    sqlx::query!(
         r#"
         UPDATE idempotency
         SET
@@ -119,12 +119,12 @@ pub async fn save_response(
             user_id = $1 AND
             idempotency_key = $2
         "#,
+        user_id,
+        idempotency_key.as_ref(),
+        status_code,
+        headers as Vec<HeaderPairRecord>,
+        body_bytes.as_ref()
     )
-    .bind(user_id)
-    .bind(idempotency_key.as_ref())
-    .bind(status_code)
-    .bind(headers)
-    .bind(body_bytes.as_ref())
     .execute(&mut *transaction)
     .await?;
 

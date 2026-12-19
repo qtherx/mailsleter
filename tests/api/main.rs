@@ -7,7 +7,10 @@
 #[path = "../common/mod.rs"]
 mod helpers;
 
+mod admin_dashboard;
+mod change_password;
 mod health;
+mod login;
 mod newsletters;
 mod subscription_confirm;
 mod subscriptions;

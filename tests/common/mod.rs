@@ -12,7 +12,9 @@ use mailsleter::configuration::get_configuration;
 
 pub struct TestApp {
     pub address: String,
+    pub api_client: reqwest::Client,
     pub db_pool: PgPool,
+    pub email_client: EmailClient,
     pub email_server: MockServer,
     pub port: u16,
     pub test_user: TestUser,
@@ -129,7 +131,7 @@ pub async fn spawn_app() -> TestApp {
 
     let state = mailsleter::AppState {
         db_pool: pool.clone(),
-        email_client,
+        email_client: email_client.clone(),
         base_url: address.clone(),
         redis_conn_str: config.redis.connection_string(),
     };
@@ -139,9 +141,17 @@ pub async fn spawn_app() -> TestApp {
     let test_user = TestUser::generate();
     test_user.store(&pool).await;
 
+    let api_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .cookie_store(true)
+        .build()
+        .unwrap();
+
     TestApp {
         address,
+        api_client,
         db_pool: pool,
+        email_client,
         email_server,
         port,
         test_user,
@@ -171,6 +181,59 @@ impl TestApp {
             .send()
             .await
             .expect("Failed to execute reqwest.")
+    }
+
+    pub async fn post_login<Body: serde::Serialize>(&self, body: &Body) -> reqwest::Response {
+        self.api_client
+            .post(format!("{}/login", self.address))
+            .form(body)
+            .send()
+            .await
+            .expect("Failed to execute request.")
+    }
+
+    pub async fn get_login_html(&self) -> String {
+        self.api_client
+            .get(format!("{}/login", self.address))
+            .send()
+            .await
+            .expect("Failed to execute request.")
+            .text()
+            .await
+            .unwrap()
+    }
+
+    pub async fn get_admin_dashboard(&self) -> reqwest::Response {
+        self.api_client
+            .get(format!("{}/admin/dashboard", self.address))
+            .send()
+            .await
+            .expect("Failed to execute request.")
+    }
+
+    pub async fn post_admin_newsletters<Body: serde::Serialize>(
+        &self,
+        body: &Body,
+    ) -> reqwest::Response {
+        self.api_client
+            .post(format!("{}/admin/newsletters", self.address))
+            .form(body)
+            .send()
+            .await
+            .expect("Failed to execute request.")
+    }
+
+    pub async fn dispatch_all_pending_emails(&self) {
+        use mailsleter::issue_delivery_worker::{ExecutionOutcome, try_execute_task};
+        loop {
+            if let ExecutionOutcome::EmptyQueue =
+                try_execute_task(&self.db_pool, &self.email_client)
+                    .await
+                    .unwrap()
+            {
+                break;
+            }
+        }
     }
 
     pub fn get_confirmation_links(&self, email_request: &wiremock::Request) -> ConfirmationLinks {

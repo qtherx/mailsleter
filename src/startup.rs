@@ -60,7 +60,11 @@ pub fn app(state: AppState, session_layer: SessionManagerLayer<RedisStore<Client
 
     let admin_routes = OpenApiRouter::new()
         .routes(routes!(crate::routes::admin_dashboard))
+        .routes(routes!(crate::routes::admin_publish_newsletter_form))
         .routes(routes!(crate::routes::admin_publish_newsletter))
+        .routes(routes!(crate::routes::change_password_form))
+        .routes(routes!(crate::routes::change_password))
+        .routes(routes!(crate::routes::logout))
         .layer(from_fn(crate::auth::reject_anonymous_users))
         .with_state(state.clone());
 
