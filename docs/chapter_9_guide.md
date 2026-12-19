@@ -159,7 +159,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use crate::startup::AppState;
+use crate::AppState;
 
 #[tracing::instrument(
     name = "Publish a newsletter issue",
@@ -332,7 +332,7 @@ async fn create_confirmed_subscriber(app: &TestApp) {
 }
 ```
 
-*(Also add `pub async fn post_publish_newsletter(&self, body: &serde_json::Value) -> reqwest::Response` to `TestApp` in `tests/api/helpers.rs` and `mod newsletter;` to `tests/api/main.rs`.)*
+*(Also add `pub async fn post_publish_newsletter(&self, body: &serde_json::Value) -> reqwest::Response` to `TestApp` in `tests/common/mod.rs` and `mod newsletter;` to `tests/api/main.rs`.)*
 
 ---
 

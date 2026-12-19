@@ -230,9 +230,9 @@ use axum::{
     response::{IntoResponse, Redirect},
     Form,
 };
-use crate::authentication::middleware::UserId;
+use crate::auth::UserId;
 use crate::idempotency::{save_response, try_processing, IdempotencyKey, NextAction};
-use crate::startup::AppState;
+use crate::AppState;
 
 #[derive(serde::Deserialize)]
 pub struct FormData {
@@ -352,7 +352,7 @@ async fn try_execute_task(
 
 ### Step 5: Spawning Background Workers on Server Startup & `TestApp` Helper
 
-In [`tests/api/helpers.rs`](../tests/api/helpers.rs), add `dispatch_all_pending_emails(&self)` on `TestApp` (using `try_execute_task(&self.db_pool, &self.email_client)` in a loop until `ExecutionOutcome::EmptyQueue`) so integration tests can drain the delivery queue deterministically without sleeping.
+In [`tests/common/mod.rs`](../tests/common/mod.rs), add `dispatch_all_pending_emails(&self)` on `TestApp` (using `try_execute_task(&self.db_pool, &self.email_client)` in a loop until `ExecutionOutcome::EmptyQueue`) so integration tests can drain the delivery queue deterministically without sleeping (and call `app.cleanup().await` at the end of each test).
 
 In `src/main.rs`, we spawn the background worker alongside our Axum server:
 

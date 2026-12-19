@@ -1,6 +1,6 @@
-# Chapter 5.1: OpenAPI Documentation with `utoipa`, `utoipa-axum`, and `utoipa-scalar`
+# Chapter 5.1: OpenAPI Documentation with `utoipa`, `utoipa-axum`, and `utoipa-swagger-ui`
 
-Before moving on to Chapter 6, let's add interactive OpenAPI documentation to `mailsleter` using **`utoipa`**, **`utoipa-axum`**, and **`utoipa-scalar`**.
+Before moving on to Chapter 6, let's add interactive OpenAPI documentation to `mailsleter` using **`utoipa`**, **`utoipa-axum`**, and **`utoipa-swagger-ui`**.
 
 With `utoipa-axum`, you don't have to maintain a separate list of paths in `#[openapi(paths(...))]`—`OpenApiRouter` automatically collects routes as you register them.
 
@@ -8,12 +8,12 @@ With `utoipa-axum`, you don't have to maintain a separate list of paths in `#[op
 
 ## 5.1.1 Dependencies (`Cargo.toml`)
 
-Add `utoipa`, `utoipa-axum`, and `utoipa-scalar` (with the `axum` feature) to `[dependencies]`:
+Add `utoipa`, `utoipa-axum`, and `utoipa-swagger-ui` (with the `axum` feature) to `[dependencies]`:
 
 ```toml
 utoipa = { version = "5", features = ["axum_extras"] }
 utoipa-axum = "0.2"
-utoipa-scalar = { version = "0.3", features = ["axum"] }
+utoipa-swagger-ui = { version = "0.3", features = ["axum"] }
 ```
 
 ---
@@ -74,7 +74,7 @@ pub async fn subscribe(
 
 ## 5.1.3 Wire `OpenApiRouter` & Scalar UI in `src/startup.rs`
 
-Define a root `ApiDoc` struct with `#[derive(OpenApi)]`, replace `Router::new()` with `OpenApiRouter::with_openapi(ApiDoc::openapi())`, and mount `Scalar::with_url("/docs", api)`:
+Define a root `ApiDoc` struct with `#[derive(OpenApi)]`, replace `Router::new()` with `OpenApiRouter::with_openapi(ApiDoc::openapi())`, and mount `SwaggerUi::new("/docs").url("/api-docs/openapi.json", api)`:
 
 ```rust
 use utoipa::OpenApi;
@@ -105,7 +105,7 @@ pub fn app(pool: PgPool) -> Router {
         .split_for_parts();
 
     router
-        .merge(Scalar::with_url("/docs", api))
+        .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", api))
         .layer(middleware_stack)
 }
 ```

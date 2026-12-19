@@ -169,7 +169,7 @@ Now our handler code reads like clean, linear Python, with 100% compile-time typ
 ```rust
 use anyhow::Context;
 use axum::extract::{Form, State};
-use crate::startup::AppState;
+use crate::AppState;
 use crate::domain::NewSubscriber;
 
 #[tracing::instrument(

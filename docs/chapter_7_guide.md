@@ -301,7 +301,7 @@ pub fn app(state: AppState) -> Router {
         .split_for_parts();
 
     router
-        .merge(Scalar::with_url("/docs", api))
+        .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", api))
         .layer(middleware_stack)
 }
 
@@ -359,14 +359,14 @@ Existing handlers that used `State(pool): State<PgPool>` will now use `State(sta
 Right now [`tests/health_check.rs`](../tests/health_check.rs) has its own `spawn_app` that passes `PgPool` to `run(...)`. Moving to `AppState` breaks it, so we refactor `tests/` into a shared `tests/api/` module now before adding new endpoints:
 
 - `tests/api/main.rs`: declares `mod helpers; mod health_check; mod subscriptions;` (and later `mod subscriptions_confirm;`).
-- `tests/api/helpers.rs`: defines `TestApp` and `spawn_app()`, which:
+- `tests/common/mod.rs`: defines `TestApp` and `spawn_app()`, which:
   - Boots a fresh PostgreSQL database for each test.
   - Starts a `wiremock::MockServer` and passes its `uri()` as `email_client.base_url`.
   - Binds Axum to `127.0.0.1:0` and exposes `port`, `address`, `db_pool`, and `email_server`.
 - `tests/api/health_check.rs` and `tests/api/subscriptions.rs`: reuse `crate::helpers::spawn_app()`.
 
 ```rust
-// tests/api/helpers.rs
+// tests/common/mod.rs
 pub struct TestApp {
     pub address: String,
     pub db_pool: PgPool,
@@ -498,7 +498,7 @@ Create `src/routes/subscriptions_confirm.rs` and register it in `src/routes/mod.
 
 ````rust
 // src/routes/subscriptions_confirm.rs
-use crate::startup::AppState;
+use crate::AppState;
 use axum::{
     extract::{Query, State},
     http::StatusCode,

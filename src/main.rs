@@ -5,6 +5,7 @@ use std::net::TcpListener;
 
 use mailsleter::AppState;
 use mailsleter::configuration::get_configuration;
+use mailsleter::issue_delivery_worker::run_worker_until_stopped;
 use mailsleter::startup::run;
 use mailsleter::telemetry::{get_logger, init_logger};
 
@@ -36,6 +37,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             email_timeout,
         ),
     };
+
+    let worker_pool = state.db_pool.clone();
+    let worker_email_client = state.email_client.clone();
+    tokio::spawn(async move { run_worker_until_stopped(worker_pool, worker_email_client).await });
 
     let address = format!("{}:{}", config.app.host, config.app.port);
     let listener = TcpListener::bind(address)?;

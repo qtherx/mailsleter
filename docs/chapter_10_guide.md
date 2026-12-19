@@ -59,14 +59,14 @@ CREATE TABLE users (
 );
 ```
 
-In [`tests/api/helpers.rs`](../tests/api/helpers.rs), add `test_user: TestUser` to `TestApp` and insert a test user (with an Argon2 PHC password hash) during `spawn_app()` so integration tests can log in or send Basic Auth headers.
+In [`tests/common/mod.rs`](../tests/common/mod.rs), add `test_user: TestUser` to `TestApp` and insert a test user (with an Argon2 PHC password hash) during `spawn_app()` so integration tests can log in or send Basic Auth headers.
 
-### Step 0b: `TestUser` (`tests/api/helpers.rs`) & HTTP Basic Authentication (`POST /newsletters`)
+### Step 0b: `TestUser` (`tests/common/mod.rs`) & HTTP Basic Authentication (`POST /newsletters`)
 
 Before moving to sessions, the book secures `POST /newsletters` with **HTTP Basic Authentication** and adds `TestUser` to `TestApp`:
 
 ```rust
-// tests/api/helpers.rs
+// tests/common/mod.rs
 pub struct TestUser {
     pub user_id: Uuid,
     pub username: String,
@@ -168,7 +168,7 @@ pub async fn build_session_layer(redis_uri: &str) -> SessionManagerLayer<RedisSt
 When authentication succeeds, we insert the `user_id` into the Redis session and redirect. If it fails, we set a flash message:
 
 ```rust
-// src/routes/login/post.rs
+// src/routes/login.rs
 use axum::{
     extract::State,
     response::{IntoResponse, Redirect},
@@ -176,8 +176,8 @@ use axum::{
 };
 use tower_sessions::Session;
 use secrecy::SecretString;
-use crate::authentication::{validate_credentials, AuthError, Credentials};
-use crate::startup::AppState;
+use crate::auth::{validate_credentials, AuthError, Credentials};
+use crate::AppState;
 
 #[derive(serde::Deserialize)]
 pub struct FormData {
@@ -265,7 +265,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use crate::authentication::middleware::reject_anonymous_users;
+use crate::auth::reject_anonymous_users;
 
 pub fn app(state: AppState, session_layer: SessionManagerLayer<RedisStore>) -> Router {
     // 1. Admin router (protected)
@@ -301,8 +301,8 @@ use axum::{
     extract::{Extension, State},
     response::Html,
 };
-use crate::authentication::middleware::UserId;
-use crate::startup::AppState;
+use crate::auth::UserId;
+use crate::AppState;
 
 pub async fn admin_dashboard(
     Extension(UserId(user_id)): Extension<UserId>,
