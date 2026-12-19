@@ -8,6 +8,7 @@ async fn confirmations_without_token_are_rejected_with_a_400() {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 400);
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -38,4 +39,5 @@ async fn clicking_on_the_confirmation_link_confirms_a_subscriber() {
     assert_eq!(saved.email, "ursula_le_guin@gmail.com");
     assert_eq!(saved.name, "le guin");
     assert_eq!(saved.status, "confirmed");
+    app.cleanup().await;
 }

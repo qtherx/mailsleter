@@ -68,6 +68,7 @@ pub fn app(state: AppState, session_layer: SessionManagerLayer<RedisStore<Client
         .routes(routes!(crate::routes::subscribe))
         .routes(routes!(crate::routes::confirm))
         .routes(routes!(crate::routes::publish_newsletter))
+        .routes(routes!(crate::routes::login_form))
         .routes(routes!(crate::routes::login))
         .nest("/admin", admin_routes)
         .with_state(state)

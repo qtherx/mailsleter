@@ -30,6 +30,7 @@ async fn newsletters_are_not_delivered_to_unconfirmed_subscribers() {
 
     // Assert
     assert_eq!(response.status().as_u16(), 200);
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -62,6 +63,7 @@ async fn newsletters_are_delivered_to_confirmed_subscribers() {
 
     // Assert
     assert_eq!(response.status().as_u16(), 200);
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -88,6 +90,7 @@ async fn requests_missing_authorization_are_rejected() {
         r#"Basic realm="publish""#,
         response.headers()["WWW-Authenticate"]
     );
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -117,6 +120,7 @@ async fn non_existing_user_is_rejected() {
         r#"Basic realm="publish""#,
         response.headers()["WWW-Authenticate"]
     );
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -147,6 +151,7 @@ async fn invalid_password_is_rejected() {
         r#"Basic realm="publish""#,
         response.headers()["WWW-Authenticate"]
     );
+    app.cleanup().await;
 }
 
 async fn create_unconfirmed_subscriber(app: &TestApp) -> ConfirmationLinks {

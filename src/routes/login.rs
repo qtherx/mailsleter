@@ -2,7 +2,7 @@ use axum::{
     Form,
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use secrecy::SecretString;
 use tower_sessions::Session;
@@ -27,6 +27,41 @@ impl IntoResponse for LoginError {
     fn into_response(self) -> Response {
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response()
     }
+}
+
+#[utoipa::path(
+    get,
+    path = "/login",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Login HTML form", content_type = "text/html"),
+        (status = 500, description = "Internal server error")
+    )
+)]
+pub async fn login_form(session: Session) -> Result<Html<String>, LoginError> {
+    let error_html = match session
+        .remove::<String>("flash")
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?
+    {
+        Some(msg) => format!("<p><i>{msg}</i></p>"),
+        None => String::new(),
+    };
+
+    Ok(Html(format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head><title>Login</title></head>
+<body>
+    {error_html}
+    <form action="/login" method="post">
+        <label>Username <input type="text" name="username" placeholder="Enter Username"></label>
+        <label>Password <input type="password" name="password" placeholder="Enter Password"></label>
+        <button type="submit">Login</button>
+    </form>
+</body>
+</html>"#
+    )))
 }
 
 #[utoipa::path(

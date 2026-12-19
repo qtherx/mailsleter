@@ -21,35 +21,22 @@ pub struct TestApp {
     server_handle: tokio::task::JoinHandle<Result<(), std::io::Error>>,
 }
 
-impl Drop for TestApp {
-    fn drop(&mut self) {
+impl TestApp {
+    pub async fn cleanup(self) {
         self.server_handle.abort();
-        let db_name = self.db_name.clone();
-        let db_url = self.db_url.clone();
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("Failed to create runtime for test DB cleanup");
-            rt.block_on(async move {
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    if let Ok(base_options) = PgConnectOptions::from_str(&db_url)
-                        && let Ok(mut conn) =
-                            PgConnection::connect_with(&base_options.database("postgres")).await
-                    {
-                        let _ = sqlx::query(AssertSqlSafe(format!(
-                            r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE);"#,
-                            db_name
-                        )))
-                        .execute(&mut conn)
-                        .await;
-                    }
-                })
-                .await;
-            });
-        })
-        .join()
-        .ok();
+        self.db_pool.close().await;
+
+        if let Ok(base_options) = PgConnectOptions::from_str(&self.db_url)
+            && let Ok(mut conn) =
+                PgConnection::connect_with(&base_options.database("postgres")).await
+        {
+            let _ = sqlx::query(AssertSqlSafe(format!(
+                r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE);"#,
+                self.db_name
+            )))
+            .execute(&mut conn)
+            .await;
+        }
     }
 }
 

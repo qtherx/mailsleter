@@ -34,6 +34,7 @@ async fn subscribe_returns_200_for_valid_form_data() {
 
     assert_eq!(saved.email, "ursula_le_guin@gmail.com");
     assert_eq!(saved.name, "le guin");
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -62,6 +63,7 @@ async fn subscribe_returns_422_for_invalid_form_data() {
             error_msg
         )
     }
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -94,6 +96,7 @@ async fn subscribe_returns_a_400_when_fields_are_present_but_invalid() {
             description
         );
     }
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -122,6 +125,7 @@ async fn subscribe_returns_200_for_valid_inputs() {
         response.status().as_u16(),
         "A valid subscription should return 200 OK."
     );
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -140,6 +144,7 @@ async fn subscribe_sends_a_confirmation_email_for_valid_data() {
 
     let response = app.post_subscriptions(body.into()).await;
     assert_eq!(200, response.status().as_u16());
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -160,6 +165,7 @@ async fn subscribe_sends_a_confirmation_email_with_a_link() {
     let email_request = &app.email_server.received_requests().await.unwrap()[0];
     let confirmation_links = app.get_confirmation_links(email_request);
     assert_eq!(confirmation_links.html, confirmation_links.plain_text);
+    app.cleanup().await;
 }
 
 #[tokio::test]
@@ -174,4 +180,5 @@ async fn subscribe_fails_if_there_is_a_fatal_db_error() {
 
     let resp = app.post_subscriptions(body.into()).await;
     assert_eq!(resp.status().as_u16(), 500);
+    app.cleanup().await;
 }
