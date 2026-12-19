@@ -6,9 +6,15 @@ base_url = "http://127.0.0.1:8080"
 [db]
 username = "postgres"
 password = "passwd"
-host = "localhost"
+host = "postgres"
 port = 5432
 db_name = "mailsleter"
+
+[redis]
+username = "default"
+password = "passwd"
+host = "127.0.0.1"
+port = 6379
 
 [email_client]
 base_url = "https://api.mailgun.net"

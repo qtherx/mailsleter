@@ -1,26 +1,27 @@
 # Chapter 10: Securing Our API — Authentication, Sessions & Axum (2026 Perspective)
 
-In **Chapter 10**, we address the most dangerous flaw introduced in Chapter 9: *anyone on the open internet could publish newsletters*.
+In **Chapter 10**, we address the most dangerous flaw introduced in Chapter 9: _anyone on the open internet could publish newsletters_.
 
 Chapter 10 builds a complete production-grade authentication and session system:
+
 1. **Password Hashing with Argon2id** (memory-hard, resistant to GPU/ASIC attacks).
 2. **CPU-bound vs Async Work**: Using `tokio::task::spawn_blocking` to prevent password hashing from starving Tokio’s async thread pool.
 3. **Session-Based Authentication** backed by **Redis**.
-4. **Flash Messages & Cookies**: Passing temporary UI messages (e.g. *"Invalid credentials"*) using signed/encrypted cookies.
+4. **Flash Messages & Cookies**: Passing temporary UI messages (e.g. _"Invalid credentials"_) using signed/encrypted cookies.
 5. **Axum Middleware & Extractors**: Protecting admin endpoints (`/admin/dashboard`, `/admin/newsletters`, `/admin/password`) using Axum extractors and middleware.
 
 ---
 
 ## 1. High-Level Concepts & Framework Translation
 
-| Concept | `actix-web` (In the Book) | `axum` (Our Stack) | Why `axum` in 2026? |
-| :--- | :--- | :--- | :--- |
-| **Session Management** | `actix-session` + `actix-session::storage::RedisSessionStore` | `tower-sessions` + `tower-sessions-redis-store` | `tower-sessions` is the de-facto standard across the Tokio/Tower ecosystem. Fully integrated with Axum extractors (`Session`). |
-| **Flash Messages** | `actix-web-flash-messages` | `axum-flash` or signed cookies with `tower-cookies` | Clean extractor pattern: `Flash(messages)` or cookie-backed flash queues. |
-| **Cookie Handling** | `actix_web::cookie` | `tower-cookies` | Composable Tower middleware layer managing `PrivateCookies` (encrypted) and `SignedCookies`. |
-| **Authentication Middleware** | `actix_web::dev::Transform` / `Service` | `axum::middleware::from_fn` or custom Axum Extractor | Axum's `from_fn` makes writing custom auth middleware as simple as writing an async function taking `Request` and `Next`. |
-| **Blocking Password Hashing** | `web::block(...)` | `tokio::task::spawn_blocking(...)` | Standard native Tokio utility for offloading CPU-intensive cryptography (`argon2`). |
-| **HTTP Redirects** | `HttpResponse::SeeOther().insert_header(...).finish()` | `axum::response::Redirect::to("/admin/dashboard")` | Simple, built-in typed response primitives. |
+| Concept                       | `actix-web` (In the Book)                                     | `axum` (Our Stack)                                   | Why `axum` in 2026?                                                                                                            |
+| :---------------------------- | :------------------------------------------------------------ | :--------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
+| **Session Management**        | `actix-session` + `actix-session::storage::RedisSessionStore` | `tower-sessions` + `tower-sessions-redis-store`      | `tower-sessions` is the de-facto standard across the Tokio/Tower ecosystem. Fully integrated with Axum extractors (`Session`). |
+| **Flash Messages**            | `actix-web-flash-messages`                                    | `axum-flash` or signed cookies with `tower-cookies`  | Clean extractor pattern: `Flash(messages)` or cookie-backed flash queues.                                                      |
+| **Cookie Handling**           | `actix_web::cookie`                                           | `tower-cookies`                                      | Composable Tower middleware layer managing `PrivateCookies` (encrypted) and `SignedCookies`.                                   |
+| **Authentication Middleware** | `actix_web::dev::Transform` / `Service`                       | `axum::middleware::from_fn` or custom Axum Extractor | Axum's `from_fn` makes writing custom auth middleware as simple as writing an async function taking `Request` and `Next`.      |
+| **Blocking Password Hashing** | `web::block(...)`                                             | `tokio::task::spawn_blocking(...)`                   | Standard native Tokio utility for offloading CPU-intensive cryptography (`argon2`).                                            |
+| **HTTP Redirects**            | `HttpResponse::SeeOther().insert_header(...).finish()`        | `axum::response::Redirect::to("/admin/dashboard")`   | Simple, built-in typed response primitives.                                                                                    |
 
 ---
 
@@ -30,10 +31,10 @@ Chapter 10 builds a complete production-grade authentication and session system:
 flowchart TD
     Req["Incoming Request to /admin/*"] --> SessionLayer["tower-sessions (Redis)<br>(Reads session cookie, loads User ID)"]
     SessionLayer --> AuthMW["Auth Middleware / Extractor<br>(Checks if user_id exists in session)"]
-    
+
     AuthMW -- "Unauthenticated" --> RedirLogin["Redirect to /login<br>(303 See Other)"]
     AuthMW -- "Authenticated (UserId)" --> Handler["Admin Handler<br>(e.g. /admin/dashboard or /admin/newsletters)"]
-    
+
     subgraph LoginFlow ["POST /login Flow"]
         PostLogin["POST /login { username, password }"] --> Verify["verify_password_hash<br>(tokio::spawn_blocking + argon2)"]
         Verify -- "Invalid" --> FlashErr["Set Flash Cookie + Redirect /login"]
@@ -48,7 +49,7 @@ flowchart TD
 
 ### Step 0: `users` Table Migration & `TestApp` Test User
 
-In *Zero to Production in Rust*, Chapter 10 starts by adding a `users` table migration (`sqlx migrate add create_users_table`):
+In _Zero to Production in Rust_, Chapter 10 starts by adding a `users` table migration (`sqlx migrate add create_users_table`):
 
 ```sql
 CREATE TABLE users (
@@ -100,6 +101,7 @@ impl TestUser {
 ```
 
 In `src/routes/newsletters.rs`, extract `headers: axum::http::HeaderMap`, parse `Authorization: Basic <base64>` into `Credentials { username, password: SecretString }`, and call `validate_credentials(credentials, &state.db_pool).await`:
+
 - On `PublishError::AuthError(_)`: return `401 Unauthorized` with header `WWW-Authenticate: Basic realm="publish"`.
 - Add integration tests in `tests/api/newsletter.rs`: `requests_missing_authorization_are_rejected`, `non_existing_user_is_rejected`, and `invalid_password_is_rejected`.
 
@@ -149,7 +151,7 @@ use tower_sessions_redis_store::{fred::prelude::*, RedisStore};
 pub async fn build_session_layer(redis_uri: &str) -> SessionManagerLayer<RedisStore> {
     let config = RedisConfig::from_url(redis_uri).expect("Failed to parse Redis URL");
     let client = Client::new(config, None, None, None);
-    let _ = client.connect();
+    let _conn = client.connect();
     client.wait_for_connect().await.expect("Failed to connect to Redis");
 
     let session_store = RedisStore::new(client);
@@ -350,7 +352,21 @@ time = "0.3"
 ---
 
 ## Summary of Chapter 10 in Axum
+
 1. **CPU Safety**: We wrapped `Argon2` verification in `tokio::task::spawn_blocking` to protect Tokio async workers from blocking.
 2. **Session Security**: Used `tower-sessions` backed by Redis, cycling the session ID upon login to prevent session fixation.
 3. **Clean Route Protection**: Implemented `reject_anonymous_users` via Axum's `from_fn` middleware, passing the validated `UserId` down to handlers using request `Extension`.
 4. **Complete Admin Suite**: Built login, logout, password change, and secured the newsletter publishing flow!
+
+---
+
+## Beyond Chapter 10: Industry-Standard Auth Crates (JWT, OAuth2, MFA)
+
+- **JWT (Stateless Tokens):**
+  - `jsonwebtoken` — encoding, decoding, and validating JWTs (HS256, RS256, EdDSA, etc.).
+- **OAuth2 / OpenID Connect (OIDC):**
+  - `oauth2` — strongly-typed OAuth2 client (Authorization Code, PKCE, Refresh Tokens).
+  - `openidconnect` — built on top of `oauth2` for full OIDC (ID tokens, JWKS discovery, Google/GitHub/Auth0/Keycloak login).
+- **MFA (TOTP / WebAuthn):**
+  - `totp-rs` — Time-based One-Time Passwords (Google Authenticator / Authy, QR code generation).
+  - `webauthn-rs` — Passkeys / FIDO2 / WebAuthn hardware keys.

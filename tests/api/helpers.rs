@@ -10,7 +10,6 @@ use wiremock::MockServer;
 
 use mailsleter::configuration::get_configuration;
 
-#[allow(dead_code)]
 pub struct TestApp {
     pub address: String,
     pub db_pool: PgPool,
@@ -61,7 +60,6 @@ pub struct TestUser {
 }
 
 impl TestUser {
-    #[allow(unused)]
     pub fn generate() -> Self {
         Self {
             user_id: Uuid::now_v7(),
@@ -70,12 +68,11 @@ impl TestUser {
         }
     }
 
-    #[allow(unused)]
     async fn store(&self, pool: &PgPool) {
         let argon2 = argon2::Argon2::default();
         let password_hash = argon2
             .hash_password(self.password.as_bytes())
-            .unwrap()
+            .expect("Failed to hash the password.")
             .to_string();
 
         sqlx::query!(
@@ -148,7 +145,11 @@ pub async fn spawn_app() -> TestApp {
         email_client,
         base_url: address.clone(),
     };
-    let server = mailsleter::startup::run(listener, state).expect("Failed to bind address");
+    let session_layer =
+        mailsleter::startup::build_session_layer(config.redis.connection_string().expose_secret())
+            .await;
+    let server =
+        mailsleter::startup::run(listener, state, session_layer).expect("Failed to bind address");
     let server_handle = tokio::spawn(server);
 
     let test_user = TestUser::generate();

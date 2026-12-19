@@ -4,7 +4,7 @@ use secrecy::ExposeSecret;
 use std::net::TcpListener;
 
 use mailsleter::configuration::get_configuration;
-use mailsleter::startup::{AppState, run};
+use mailsleter::startup::{AppState, build_session_layer, run};
 use mailsleter::telemetry::{get_subscriber, init_subscriber};
 
 #[tokio::main]
@@ -40,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Server running on http://{}:{}",
         config.app.host, config.app.port
     );
-    run(listener, state)?.await?;
+    let session_layer = build_session_layer(config.redis.connection_string().expose_secret()).await;
+    run(listener, state, session_layer)?.await?;
     Ok(())
 }
